@@ -87,3 +87,11 @@ ITE IT5571 EC（EC 版本 1.7.0）。
 - 因此 SPFM 成功与否用回读判定；`win/fn/copilot lock` 等 setter 的回复格式尚未实测。
 
 `MSAcpi_ThermalZoneTemperature` 在 root\WMI 中，非管理员查询被拒（服务以管理员/SYSTEM 运行可读）。
+
+## 2026-12-29 服务/UI 落地与内存实测
+
+- `mmd`（windows-service，SYSTEM）在 127.0.0.1:47321 提供 JSON-lines RPC：`{"cmd":"state"}`、`{"cmd":"set","target":"perf_mode|win_lock|fn_lock|copilot_lock|turbo","value":0|1}`。
+  实测通过：perf_mode 2→1、win_lock 1→0 均写入成功并回读；state 含温度 `thermal_c`（root\WMI `MSAcpi_ThermalZoneTemperature`，54.1°C）。
+- `mmd.exe` 工作集 ≈ 11.7–12.3 MB（常驻守护进程目标达成）。
+- **Tauri 2 (WebView2) 仪表盘 `mmui.exe` 实测：进程 27 MB + msedgewebview2 6 个进程工作集 ≈ 390 MB（私有 ≈ 210 MB）；加 `--disable-gpu` 仍 ≈ 340 MB**。
+  → 放弃 Tauri/WebView2，UI 改用 Slint 原生渲染（目标 UI 进程 < 30 MB）。
