@@ -6,8 +6,9 @@
 
 ```sh
 cargo build --release
-./target/release/mmctl env       # 无需管理员：内存/电源/显示/CPU
-./target/release/mmctl status    # 需管理员：+ 风扇转速/性能模式（WMI）
+./target/release/mmctl env            # 无需管理员：内存/电源/显示/CPU
+./target/release/mmctl state          # 需管理员：WMAA 全部只读状态（版本/风扇/模式/键锁/turbo/kbst）
+./target/release/mmctl set-mode <1|2> # 需管理员：切换性能模式（写后回读校验）
 ```
 
 ## 结构

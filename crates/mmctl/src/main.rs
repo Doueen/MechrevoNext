@@ -11,6 +11,7 @@ fn usage() {
     eprintln!("  env       user-mode environment (CPU/RAM/battery/display)");
     eprintln!("  fans      read fan RPM through root\\WMI OemWMIMethod.OemWMIfun (admin required)");
     eprintln!("  mode      read firmware performance mode (admin required)");
+    eprintln!("  state     all WMAA read-only state (admin required)");
     eprintln!("  status    env + fans + mode");
 }
 
@@ -79,6 +80,64 @@ fn main() {
                 Ok(w) => {
                     print_fans(&w);
                     print_mode(&w);
+                }
+                Err(e) => println!("wmi    : error: {e:#}"),
+            }
+        }
+        "state" => match OemWmi::connect() {
+            Ok(w) => {
+                println!("== wmi state ==");
+                match w.interface_version() {
+                    Ok(v) => println!("wmi_ver     : {v:#010x}"),
+                    Err(e) => println!("wmi_ver     : error {e:#}"),
+                }
+                for i in 0u8..2 {
+                    match w.fan_rpm(i) {
+                        Ok(v) => println!("fan{}        : {} RPM", i + 1, v),
+                        Err(e) => println!("fan{}        : error {e:#}", i + 1),
+                    }
+                }
+                for (name, r) in [
+                    ("perf_mode", w.perf_mode_code()),
+                    ("win_lock", w.win_lock()),
+                    ("fn_lock", w.fn_lock()),
+                    ("copilot_lock", w.copilot_lock()),
+                    ("turbo", w.turbo_state()),
+                ] {
+                    match r {
+                        Ok(v) => println!("{name:<12}: {v:#04x} ({v})"),
+                        Err(e) => println!("{name:<12}: error {e:#}"),
+                    }
+                }
+                match w.kbst() {
+                    Ok(v) => println!("kbst        : {v:#06x}"),
+                    Err(e) => println!("kbst        : error {e:#}"),
+                }
+            }
+            Err(e) => println!("wmi    : error: {e:#}"),
+        },
+        "set-mode" => {
+            let mode = args
+                .get(1)
+                .and_then(|s| s.parse::<u8>().ok())
+                .unwrap_or(0);
+            if mode == 0 {
+                eprintln!("usage: mmctl set-mode <1|2>");
+                return;
+            }
+            match OemWmi::connect() {
+                Ok(w) => {
+                    let before = w.perf_mode_code().unwrap_or(0);
+                    println!("before: {before:#04x}");
+                    match w.set_perf_mode(mode) {
+                        Ok(()) => println!("set:    {mode:#04x} ok"),
+                        Err(e) => println!("set:    error {e:#}"),
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    match w.perf_mode_code() {
+                        Ok(v) => println!("after : {v:#04x}"),
+                        Err(e) => println!("after : error {e:#}"),
+                    }
                 }
                 Err(e) => println!("wmi    : error: {e:#}"),
             }

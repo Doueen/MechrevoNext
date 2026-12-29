@@ -60,3 +60,30 @@ ITE IT5571 EC（EC 版本 1.7.0）。
 - dwdcth/mechrevo-xingyao14-linux-tweaks — 同机型完整 ACPI 转储（dsdt.dsl + SSDT1..30）
 - zsr71/Mechrevo-Wujie14-2026-Fan-Monitor — 同代 MECHREVO `OemWMIMethod` 协议实例
 - pali/bmfdec（bmf2mof.wasm）— BMOF 解码
+
+
+## 2026-12-29 更新：BIOS 升级到 1.15 后接口解锁并实测通过
+
+官方 BIOS 包（官网按序列号 425058Z0C705000780C 查询 → "BIOS更新AI9 365"）：
+`https://driver.mechrevo.com/d.mechrevo.com/driver/MECHREVO2026/BIOS/XY14/AI/STX_SKU2_1.15.zip`
+（内层 `STX_SKU2_1.15.exe` SHA-256 `11718b7f…e0ec446a`，H2OFFT 由 Insyde 签名、WHQL cat 校验通过）。
+刷写后 `SMBIOSBIOSVersion = 1.15`（2026-05-07）。
+
+### 实测（`mmctl state`，管理员，Rust `OemWMIfun` 每次 64 字节）
+
+| 项 | 结果 |
+|---|---|
+| GVER (1/1) | `0x00020004` |
+| GFNS (2/1) fan0/fan1 | `4219` / `4015`（原始字 `0x105A` / `0x0FA0`） |
+| GPFM (3/9) perf_mode | `0x01`（Balance） |
+| GWLS (3/1) / GFLS (3/3) / GCLS (3/5) | `0` / `0` / `0` |
+| GTPS (3/7) | `1` |
+| GKBT (3/11) | `0x012c` |
+
+### 写测试（`mmctl set-mode`）
+
+- `SPFM (3/0A) arg=2` → 回复 byte0 = `0x95`（不是状态字节，而是 ECMD 命令码），回读 `GPFM = 0x02` ✓
+- 再 `arg=1` → byte0 = `0x94`，回读 `0x01` ✓（已恢复原状态）
+- 因此 SPFM 成功与否用回读判定；`win/fn/copilot lock` 等 setter 的回复格式尚未实测。
+
+`MSAcpi_ThermalZoneTemperature` 在 root\WMI 中，非管理员查询被拒（服务以管理员/SYSTEM 运行可读）。

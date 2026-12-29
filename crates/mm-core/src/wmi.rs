@@ -275,17 +275,100 @@ impl OemWmi {
         Ok(u16::from_le_bytes([r.payload()[0], r.payload()[1]]))
     }
 
+    /// Generic WMAA request: [MFID, SFID, arg] padded to 64 bytes.
+    pub fn cmd(&self, mfid: u8, sfid: u8, arg: u8) -> Result<WmiReply> {
+        let mut req = [0u8; INPUT_LEN];
+        req[0] = mfid;
+        req[1] = sfid;
+        req[2] = arg;
+        self.call(&req)
+    }
+
+    /// Read a single result byte at reply offset 1.
+    fn byte1(&self, mfid: u8, sfid: u8, arg: u8) -> Result<u8> {
+        let r = self.cmd(mfid, sfid, arg)?;
+        if r.status != 0 {
+            bail!("WMAA {mfid:#04x}/{sfid:#04x} failed: status={:#04x}", r.status);
+        }
+        r.payload().first().copied().ok_or_else(|| anyhow!("short reply"))
+    }
+
+    /// Read a little-endian word at reply offset 1.
+    fn word1(&self, mfid: u8, sfid: u8, arg: u8) -> Result<u16> {
+        let r = self.cmd(mfid, sfid, arg)?;
+        if r.status != 0 {
+            bail!("WMAA {mfid:#04x}/{sfid:#04x} failed: status={:#04x}", r.status);
+        }
+        let p = r.payload();
+        if p.len() < 2 {
+            bail!("short reply");
+        }
+        Ok(u16::from_le_bytes([p[0], p[1]]))
+    }
+
+    /// GVER (0x01/0x01): interface version, DWORD at reply offset 1.
+    pub fn interface_version(&self) -> Result<u32> {
+        let r = self.cmd(0x01, 0x01, 0)?;
+        if r.status != 0 {
+            bail!("GVER failed: status={:#04x}", r.status);
+        }
+        let p = r.payload();
+        if p.len() < 4 {
+            bail!("GVER short reply");
+        }
+        Ok(u32::from_le_bytes([p[0], p[1], p[2], p[3]]))
+    }
+
+    /// GWLS (0x03/0x01): Windows-key lock state.
+    pub fn win_lock(&self) -> Result<u8> { self.byte1(0x03, 0x01, 0) }
+    /// SWLS (0x03/0x02): set Windows-key lock (0/1).
+    pub fn set_win_lock(&self, on: bool) -> Result<()> { self.byte1(0x03, 0x02, on as u8).map(|_| ()) }
+    /// GFLS (0x03/0x03): Fn-key lock state.
+    pub fn fn_lock(&self) -> Result<u8> { self.byte1(0x03, 0x03, 0) }
+    /// SFLS (0x03/0x04): set Fn-key lock (0/1).
+    pub fn set_fn_lock(&self, on: bool) -> Result<()> { self.byte1(0x03, 0x04, on as u8).map(|_| ()) }
+    /// GCLS (0x03/0x05): Copilot-key lock state.
+    pub fn copilot_lock(&self) -> Result<u8> { self.byte1(0x03, 0x05, 0) }
+    /// SCLS (0x03/0x06): set Copilot-key lock (0/1).
+    pub fn set_copilot_lock(&self, on: bool) -> Result<()> { self.byte1(0x03, 0x06, on as u8).map(|_| ()) }
+    /// GTPS (0x03/0x07): turbo state.
+    pub fn turbo_state(&self) -> Result<u8> { self.byte1(0x03, 0x07, 0) }
+    /// STPS (0x03/0x08): set turbo state (0/1).
+    pub fn set_turbo_state(&self, on: bool) -> Result<()> { self.byte1(0x03, 0x08, on as u8).map(|_| ()) }
+    /// GPFM (0x03/0x09): firmware performance mode (FTVL).
+    pub fn perf_mode_code(&self) -> Result<u8> { self.byte1(0x03, 0x09, 0) }
+    /// SPFM (0x03/0x0A): set firmware performance mode.
+    /// The reply's byte 0 is not a status on this firmware: it carries the ECMD
+    /// command used (0x94 for profile 1, 0x95 for profile 2), so success is
+    /// confirmed by reading the mode back.
+    pub fn set_perf_mode(&self, mode: u8) -> Result<()> {
+        let _ = self.cmd(0x03, 0x0A, mode)?;
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let now = self.perf_mode_code()?;
+        if now != mode {
+            bail!("SPFM {mode:#04x} did not stick (readback {now:#04x})");
+        }
+        Ok(())
+    }
+    /// GKBT (0x03/0x0B): keyboard state word (KBST).
+    pub fn kbst(&self) -> Result<u16> { self.word1(0x03, 0x0B, 0) }
+    /// SKBT (0x03/0x0C): write keyboard state word.
+    pub fn set_kbst(&self, v: u16) -> Result<()> {
+        let mut req = [0u8; INPUT_LEN];
+        req[0] = 0x03;
+        req[1] = 0x0C;
+        req[2] = (v & 0xFF) as u8;
+        req[3] = (v >> 8) as u8;
+        let r = self.call(&req)?;
+        if r.status != 0 {
+            bail!("SKBT failed: status={:#04x}", r.status);
+        }
+        Ok(())
+    }
+
     /// Read-only: platform function "get performance mode" (MAFD=3, SUFD=9).
     pub fn performance_mode(&self) -> Result<u8> {
-        let mut req = [0u8; INPUT_LEN];
-        req[0] = 3;
-        req[1] = 9;
-        req[2] = 0;
-        let r = self.call(&req)?;
-        if r.payload().is_empty() {
-            bail!("mode: short reply (status={} len={})", r.status, r.output.len());
-        }
-        Ok(r.payload()[0])
+        self.perf_mode_code()
     }
 }
 
