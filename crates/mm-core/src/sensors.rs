@@ -1,0 +1,112 @@
+//! User-mode sensors (no elevation required).
+
+use serde::Serialize;
+use windows::Win32::Foundation::FILETIME;
+use windows::Win32::Graphics::Gdi::{
+    EnumDisplaySettingsW, DEVMODEW, ENUM_CURRENT_SETTINGS,
+};
+use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+use windows::Win32::System::Threading::GetSystemTimes;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MemInfo {
+    pub total_mb: u64,
+    pub used_mb: u64,
+    pub load_percent: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PowerInfo {
+    /// true = AC online
+    pub ac_online: bool,
+    /// battery %, 0..100 (255 = unknown)
+    pub battery_percent: u8,
+    /// charging / full flags as reported by Windows
+    pub charging: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DisplayInfo {
+    pub width: u32,
+    pub height: u32,
+    pub refresh_hz: u32,
+    pub bpp: u32,
+}
+
+pub fn memory() -> Option<MemInfo> {
+    unsafe {
+        let mut st = MEMORYSTATUSEX {
+            dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+            ..Default::default()
+        };
+        GlobalMemoryStatusEx(&mut st).ok()?;
+        let total_mb = st.ullTotalPhys / (1024 * 1024);
+        let used_mb = (st.ullTotalPhys - st.ullAvailPhys) / (1024 * 1024);
+        Some(MemInfo {
+            total_mb,
+            used_mb,
+            load_percent: st.dwMemoryLoad,
+        })
+    }
+}
+
+pub fn power() -> Option<PowerInfo> {
+    unsafe {
+        let mut st = SYSTEM_POWER_STATUS::default();
+        GetSystemPowerStatus(&mut st).ok()?;
+        Some(PowerInfo {
+            ac_online: st.ACLineStatus == 1,
+            battery_percent: st.BatteryLifePercent,
+            charging: (st.BatteryFlag & 8) != 0,
+        })
+    }
+}
+
+pub fn display() -> Option<DisplayInfo> {
+    unsafe {
+        let mut dm = DEVMODEW {
+            dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+            ..Default::default()
+        };
+        let ok = EnumDisplaySettingsW(None, ENUM_CURRENT_SETTINGS, &mut dm);
+        if ok.as_bool() {
+            Some(DisplayInfo {
+                width: dm.dmPelsWidth,
+                height: dm.dmPelsHeight,
+                refresh_hz: dm.dmDisplayFrequency,
+                bpp: dm.dmBitsPerPel,
+            })
+        } else {
+            None
+        }
+    }
+}
+
+fn ft_to_u64(ft: FILETIME) -> u64 {
+    ((ft.dwHighDateTime as u64) << 32) | ft.dwLowDateTime as u64
+}
+
+/// CPU usage in percent (0..100), measured over a short sampling window.
+/// Must be called from a context where a ~200ms sleep is acceptable.
+pub fn cpu_usage(sample_ms: u64) -> Option<f32> {
+    unsafe {
+        let (mut idle_a, mut kern_a, mut user_a) =
+            (FILETIME::default(), FILETIME::default(), FILETIME::default());
+        GetSystemTimes(Some(&mut idle_a), Some(&mut kern_a), Some(&mut user_a)).ok()?;
+        std::thread::sleep(std::time::Duration::from_millis(sample_ms));
+        let (mut idle_b, mut kern_b, mut user_b) =
+            (FILETIME::default(), FILETIME::default(), FILETIME::default());
+        GetSystemTimes(Some(&mut idle_b), Some(&mut kern_b), Some(&mut user_b)).ok()?;
+
+        let idle = ft_to_u64(idle_b).saturating_sub(ft_to_u64(idle_a));
+        let kern = ft_to_u64(kern_b).saturating_sub(ft_to_u64(kern_a));
+        let user = ft_to_u64(user_b).saturating_sub(ft_to_u64(user_a));
+        // kernel time includes idle time
+        let total = kern + user;
+        if total == 0 {
+            return None;
+        }
+        Some(((total.saturating_sub(idle)) as f64 / total as f64 * 100.0) as f32)
+    }
+}

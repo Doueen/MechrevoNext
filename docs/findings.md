@@ -1,0 +1,62 @@
+# MECHREVO 控制中心替代品（Rust）
+
+目标：用单个轻量 Rust 程序替换 OEM「机械革命控制中心」（312 MB、常驻 ~250 MB、.NET + UWP 双栈），
+做到低内存/低磁盘占用，并提供现代化前端。
+
+## 工作区
+
+| crate | 作用 |
+|---|---|
+| `crates/mm-core` | 硬件访问层：`wmi`（root\WMI `OemWMIMethod.OemWMIfun` COM 调用）、`sensors`（内存/电源/显示/CPU 使用率，无需管理员） |
+| `crates/mmctl` | 命令行探针：`env` / `fans` / `mode` / `status` / `probe` |
+
+## 当前状态
+
+- `mmctl env`：可用（内存、电源、显示模式、CPU 使用率）
+- `mmctl fans|mode`：需要管理员；在**本机 BIOS 1.07** 上 WMI 调用返回 `WBEM_E_FAILED`（见下）
+
+## 固件接口研究结论（重要）
+
+平台：MECHREVO XINGYAO Series / P916F-STX，Ryzen AI 9 H 365，Insyde BIOS **1.07**（2025-06-11），
+ITE IT5571 EC（EC 版本 1.7.0）。
+
+### WMI 接口（社区文档，BIOS 1.15 实测）
+
+- `root\WMI` → `OemWMIMethod`（GUID `ABBC0F5B-8EA1-11D1-A000-C90629100000`，ACPI 方法 `WMAA`）
+  - `OemWMIfun(u8Input[64], out u32, out u8[256])`  —— BMOF 解码结果
+  - `OemWMIfunEx(u8Input[4128], out u32, out u8[4128])`
+  - `OemWMIEvent`（`Force`，GUID `ABBC0F5C-…`）异步事件
+- `u8Input = [MFID, SFID, args...]`，`u8Output[0] = status`（0 = 成功）
+- 分发表（来自 xingyao / xytweaks 两个同机型仓库的 DSDT 分析，1.15 固件）：
+
+| MFID | SFID | 方法 | 用途 |
+|---:|---:|---|---|
+| 0x01 | 0x01 | GVER | 接口版本（0x00020004） |
+| 0x02 | 0x01 | GFNS | 风扇转速 word（输入 byte2 = 0/1 选择 FNS0/FNS1） |
+| 0x03 | 0x01 / 0x02 | GWLS / SWLS | Win 键锁 读/写 |
+| 0x03 | 0x03 / 0x04 | GFLS / SFLS | Fn 锁 读/写 |
+| 0x03 | 0x05 / 0x06 | GCLS / SCLS | Copilot 键锁 读/写 |
+| 0x03 | 0x07 / 0x08 | GTPS / STPS | Turbo 状态 读/写 |
+| 0x03 | 0x09 / 0x0A | GPFM / SPFM | 性能模式 读/写（写会先调 THMM，有副作用） |
+| 0x03 | 0x0B / 0x0C | GKBT / SKBT | 键盘状态字 读/写 |
+
+### 本机 BIOS 1.07 的实测（阻塞点）
+
+- 本机 DSDT 30,312 字节，`WMAA` 仅为 1 参数空桩 `Return (WMEN)`，缺少 1.15 DSDT 中的 19 个辅助方法
+  （GVER/GFNS/GPFM/SPFM/ECMD/WIBE/WOBE/THMM 辅助等；方法总数 78 vs 97）。
+- 实机调用（管理员）：`OemWMIfun` 仅接受 64 字节输入，任何请求均 `WBEM_E_FAILED (0x80041001)`；
+  `OemWMIfunEx` 仅接受 4128 字节输入，同样失败。
+- `\\.\ACPIDriver` 设备不存在（无 UWACPIDriver.sys），ACPI 无 `INOU0000`、无 `AcpiTest_MULong`。
+- 厂商 `UEFI_Firmware.dll` 使用的 UEFI 变量（GUID `{9f33f85c-13ca-4fd1-9c4a-96217722c593}`，
+  `OemMagicVariable` / `UniWillVariable`）：以 SYSTEM + SeSystemEnvironmentPrivilege 读取返回
+  `ERROR_ENVVAR_NOT_FOUND (203)`，厂商 `UEFI_Firmware.exe --Get*` 全部失败（退出码 -8）。
+- 结论：**BIOS 1.07 固件没有把 EC/UEFI 控制通道暴露给 Windows 软件**；社区验证的 WMI 控制接口
+  是后续 BIOS（1.09/1.15）才加入的。要么升级 BIOS 到 1.15，要么只能在 1.07 上实现标准系统功能
+  （监控、电源计划等）而不能做风扇/模式/键锁等 EC 控制。
+
+## 参考
+
+- YMGPwcca/Mechrevo-Xingyao-14 — 同机型 ACPI/WMI、EC、电池限充逆向（CC BY 4.0）
+- dwdcth/mechrevo-xingyao14-linux-tweaks — 同机型完整 ACPI 转储（dsdt.dsl + SSDT1..30）
+- zsr71/Mechrevo-Wujie14-2026-Fan-Monitor — 同代 MECHREVO `OemWMIMethod` 协议实例
+- pali/bmfdec（bmf2mof.wasm）— BMOF 解码

@@ -1,0 +1,7 @@
+//! mm-core: minimal hardware-access layer for MECHREVO / Uniwill laptops
+//! (replacement for the OEM Control Center stack).
+
+pub mod sensors;
+pub mod wmi;
+
+pub use wmi::{OemWmi, WmiReply};
