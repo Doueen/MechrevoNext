@@ -13,6 +13,22 @@ fn usage() {
     eprintln!("  status    env + fans + mode");
     eprintln!("  set-mode <1|2>  set firmware performance mode, verified by readback (admin required)");
     eprintln!("  probe     run environment + generic read-only WMAA probes (admin required)");
+    eprintln!("  fan <auto|quiet|balanced|performance|manual [pwm%]|custom json_points>");
+    eprintln!("  battery <off|<lower_pct> [upper_pct]>  get (no arg) or set charge limit via daemon RPC (default upper=min(95, lower+15))");
+    eprintln!("  rpc '<json>'   send raw JSON to daemon RPC (e.g. '{{\"cmd\":\"state\"}}')");
+    eprintln!("  wmicall <hex bytes...>  send raw 64-byte OemWMIfun probe (admin required, debug)");
+}
+
+fn daemon_rpc(req: serde_json::Value) -> Result<serde_json::Value, String> {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpStream;
+    let mut s = TcpStream::connect("127.0.0.1:47321").map_err(|e| format!("connect daemon: {e}"))?;
+    s.set_read_timeout(Some(std::time::Duration::from_secs(15))).ok();
+    s.set_write_timeout(Some(std::time::Duration::from_secs(15))).ok();
+    s.write_all(format!("{req}\n").as_bytes()).map_err(|e| e.to_string())?;
+    let mut line = String::new();
+    BufReader::new(s).read_line(&mut line).map_err(|e| e.to_string())?;
+    serde_json::from_str(&line).map_err(|e| format!("parse reply: {e}: {line}"))
 }
 
 fn print_env(cpu_ms: u64) {
@@ -176,6 +192,76 @@ fn main() {
                     }
                 }
                 Err(e) => println!("wmi    : error: {e:#}"),
+            }
+        }
+        "wmicall" => {
+            let mut req = Vec::new();
+            for s in &args[1..] {
+                if let Ok(v) = u8::from_str_radix(s.trim_start_matches("0x"), 16) {
+                    req.push(v);
+                }
+            }
+            match OemWmi::connect() {
+                Ok(w) => match w.call(&req) {
+                    Ok(r) => {
+                        let hex_out: Vec<String> = r.output.iter().map(|b| format!("{b:02X}")).collect();
+                        println!("ok status={} out_len={} out=[{}] reserved={}", r.status, r.output.len(), hex_out.join(" "), r.reserved);
+                    }
+                    Err(e) => { println!("wmi call error: {e:#}"); std::process::exit(1); }
+                },
+                Err(e) => { println!("wmi connect error: {e:#}"); std::process::exit(1); }
+            }
+        }
+        "rpc" => {
+            let raw = args.get(1).map(String::as_str).unwrap_or("{\"cmd\":\"state\"}");
+            match serde_json::from_str::<serde_json::Value>(raw) {
+                Ok(v) => match daemon_rpc(v) {
+                    Ok(r) => println!("{}", serde_json::to_string_pretty(&r).unwrap_or_default()),
+                    Err(e) => { eprintln!("{e}"); std::process::exit(1); }
+                },
+                Err(e) => { eprintln!("invalid json: {e}"); std::process::exit(2); }
+            }
+        }
+        "fan" => {
+            let mode = args.get(1).map(String::as_str).unwrap_or("auto");
+            let req = match mode {
+                "manual" => {
+                    let pwm = args.get(2).and_then(|s| s.parse::<u8>().ok()).unwrap_or(50);
+                    serde_json::json!({"cmd":"fan_set","mode":"manual","pwm":pwm})
+                }
+                "custom" => {
+                    let pts: serde_json::Value = args.get(2)
+                        .and_then(|s| serde_json::from_str(s).ok())
+                        .unwrap_or(serde_json::json!([]));
+                    serde_json::json!({"cmd":"fan_set","mode":"curve","points":pts})
+                }
+                _ => serde_json::json!({"cmd":"fan_set","mode":mode}),
+            };
+            match daemon_rpc(req) {
+                Ok(r) => println!("{}", serde_json::to_string_pretty(&r).unwrap_or_default()),
+                Err(e) => { eprintln!("{e}"); std::process::exit(1); }
+            }
+        }
+        "battery" => {
+            let req = match args.get(1).map(String::as_str) {
+                None => serde_json::json!({"cmd":"state"}),
+                Some("off") => serde_json::json!({"cmd":"battery_set","enabled":false}),
+                Some(s) => {
+                    let lower = s.parse::<u8>().unwrap_or(0);
+                    let default_upper = (lower.saturating_add(15)).min(95).max(lower);
+                    let upper = args.get(2).and_then(|v| v.parse::<u8>().ok()).unwrap_or(default_upper);
+                    serde_json::json!({"cmd":"battery_set","enabled":true,"lower":lower,"upper":upper})
+                }
+            };
+            match daemon_rpc(req) {
+                Ok(r) => {
+                    if args.get(1).is_none() {
+                        println!("battery_limit: {}", r.get("battery_limit").unwrap_or(&serde_json::Value::Null));
+                    } else {
+                        println!("{}", serde_json::to_string_pretty(&r).unwrap_or_default());
+                    }
+                }
+                Err(e) => { eprintln!("{e}"); std::process::exit(1); }
             }
         }
         _ => {

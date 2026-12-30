@@ -107,10 +107,30 @@ fn apply_state(ui: &App, v: &Value) {
     ui.set_ac_online(ac);
     ui.set_ac_text(format!("{pct}% · {}", if ac { "AC" } else { "电池" }).into());
     ui.set_power_text(format!(
-        "{pct}% · {}",
+        "{}% · {}",
+        pct,
         if ac { "充电器已连接" } else { "正在使用电池" }
     )
     .into());
+
+    if let Some(pw) = v.get("battery_power_w").and_then(|x| x.as_f64()) {
+        ui.set_batt_power_text(if pw.abs() < 0.05 {
+            "0.0".to_string()
+        } else if pw > 0.0 {
+            format!("+{pw:.1}")
+        } else {
+            format!("{pw:.1}")
+        }
+        .into());
+        ui.set_batt_power_unit("W".into());
+        let volt = v.get("battery_voltage_v").and_then(|x| x.as_f64()).unwrap_or(0.0);
+        let state_label = v
+            .get("battery_power_state")
+            .and_then(|x| x.as_str())
+            .unwrap_or("");
+        let volt_part = if volt > 1.0 { format!("{volt:.2} V · ") } else { String::new() };
+        ui.set_batt_power_sub(format!("{volt_part}{state_label}").into());
+    }
     ui.set_battery_pct_text(format!("{pct}%").into());
 
     let wmi_ok = v.get("wmi_ver").map(|x| !x.is_null()).unwrap_or(false);
@@ -219,6 +239,44 @@ fn apply_state(ui: &App, v: &Value) {
         ui.set_turbo(x);
     }
     ui.set_locks_ready(b("win_lock").is_some());
+
+    if let Some(pm2_ok) = v.get("pm2_ok").and_then(|x| x.as_bool()) {
+        ui.set_pm2_ok(pm2_ok);
+    }
+    if let Some(mode) = v.get("fan_mode").and_then(|x| x.as_str()) {
+        ui.set_fan_mode(mode.into());
+        let pwm = v.get("fan_pwm").and_then(|x| x.as_u64()).map(|n| n as i32).unwrap_or(-1);
+        ui.set_fan_pwm(pwm);
+        let hint = match mode {
+            "auto" => "固件自动调速（EC 按温度曲线控制）".to_string(),
+            "quiet" => "静音软件曲线 · 低温低噪，高温平滑升速".to_string(),
+            "balanced" => "均衡软件曲线 · 每 2 秒按温度调 PWM".to_string(),
+            "performance" => "高性能软件曲线 · 优先压低核心温度".to_string(),
+            "manual" if pwm >= 0 => format!("手动固定 PWM {pwm}% · 切回自动或停止服务恢复固件"),
+            _ => "自定义温度-PWM 曲线".to_string(),
+        };
+        ui.set_fan_hint(hint.into());
+    }
+    if let Some(bl) = v.get("battery_limit") {
+        if !bl.is_null() {
+            let en = bl.get("enabled").and_then(|x| x.as_bool()).unwrap_or(false);
+            let lo = bl.get("lower").and_then(|x| x.as_u64()).unwrap_or(0) as i32;
+            let hi = bl.get("upper").and_then(|x| x.as_u64()).unwrap_or(0) as i32;
+            ui.set_battery_limit_enabled(en);
+            ui.set_battery_limit_lower(lo);
+            ui.set_battery_limit_upper(hi);
+            ui.set_battery_limit_hint(
+                if en {
+                    format!("充电至约 {lo}% 停止 · 滞回上限 {hi}%")
+                } else if lo > 0 {
+                    format!("未开启限充 · 当前正常充至 100%")
+                } else {
+                    "未开启限充 · 默认充至 100%".to_string()
+                }
+                .into(),
+            );
+        }
+    }
 
     if ok {
         ui.set_status_err(false);
@@ -335,6 +393,8 @@ fn hex(s: &str) -> slint::Color {
 }
 
 fn apply_theme(ui: &App, dark: bool) {
+    #[cfg(windows)]
+    sync_titlebar_dwm(ui, dark);
     let t = ui.global::<Tokens>();
     if dark {
         t.set_bg(hex("#161619"));
@@ -384,6 +444,60 @@ fn apply_theme(ui: &App, dark: bool) {
         t.set_knob(hex("#ffffff"));
     }
 }
+
+fn rgb_colorref(hex_str: &str) -> u32 {
+    let v = u32::from_str_radix(hex_str.trim_start_matches('#'), 16).unwrap_or(0);
+    let (r, g, b) = ((v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF);
+    // Windows COLORREF is 0x00BBGGRR.
+    (b << 16) | (g << 8) | r
+}
+
+/// Paint the native non-client caption/border to match the app background and
+/// foreground tokens via DWM. Keeps native frame behavior (Snap, resize, min/max/
+/// close, shadows) intact — avoids Slint software-renderer artifacts with `no-frame`.
+#[cfg(windows)]
+fn sync_titlebar_dwm(ui: &App, dark: bool) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    };
+
+    let (bg_hex, fg_hex, dark_flag) = if dark {
+        ("#161619", "#f2f2f7", 1u32)
+    } else {
+        ("#f5f5f7", "#1d1d1f", 0u32)
+    };
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let slint_handle = ui.window().window_handle();
+    let Ok(wh) = slint_handle.window_handle() else { return };
+    let RawWindowHandle::Win32(win32_handle) = wh.as_raw() else { return };
+    let hwnd = HWND(win32_handle.hwnd.get() as *mut _);
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWINDOWATTRIBUTE(20), // DWMWA_USE_IMMERSIVE_DARK_MODE
+            &dark_flag as *const u32 as *const _,
+            4,
+        );
+        // Win11 caption/text/border color overrides (gracefully fail on Win10).
+        let bg = rgb_colorref(bg_hex);
+        let fg = rgb_colorref(fg_hex);
+        let _ = DwmSetWindowAttribute(hwnd, DWMWINDOWATTRIBUTE(35), &bg as *const u32 as *const _, 4);
+        let _ = DwmSetWindowAttribute(hwnd, DWMWINDOWATTRIBUTE(36), &fg as *const u32 as *const _, 4);
+        let _ = DwmSetWindowAttribute(hwnd, DWMWINDOWATTRIBUTE(34), &bg as *const u32 as *const _, 4);
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
+        );
+    }
+}
+
 
 fn main() -> Result<(), slint::PlatformError> {
     let args: Vec<String> = std::env::args().collect();
@@ -497,7 +611,11 @@ fn main() -> Result<(), slint::PlatformError> {
                 let mut wrote_something = false;
                 let mut want_refresh = false;
                 while let Ok(cmd) = rx.try_recv() {
-                    if cmd.get("cmd").and_then(|c| c.as_str()) == Some("set") {
+                    let is_write = matches!(
+                        cmd.get("cmd").and_then(|c| c.as_str()),
+                        Some("set" | "fan_set" | "battery_set")
+                    );
+                    if is_write {
                         wrote_something = true;
                         let resp = rpc(cmd);
                         let weak2 = weak.clone();
@@ -543,9 +661,26 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.on_toggle(move |target, v| {
         let _ = tx_toggle.send(json!({"cmd": "set", "target": target.as_str(), "value": v}));
     });
+    let tx_fan = tx.clone();
+    ui.on_set_fan(move |mode, pwm| {
+        let req = if mode.as_str() == "manual" {
+            json!({"cmd": "fan_set", "mode": "manual", "pwm": pwm})
+        } else {
+            json!({"cmd": "fan_set", "mode": mode.as_str()})
+        };
+        let _ = tx_fan.send(req);
+    });
+    let tx_batt = tx;
+    ui.on_set_battery(move |enabled, lower, upper| {
+        let _ = tx_batt.send(json!({
+            "cmd": "battery_set", "enabled": enabled, "lower": lower, "upper": upper
+        }));
+    });
 
     if !minimized {
         ui.show()?;
+        #[cfg(windows)]
+        sync_titlebar_dwm(&ui, resolve_dark(initial_mode));
     }
     // run_event_loop (not run_event_loop_until_quit) is enough: the visible
     // tray icon keeps the loop alive while the window is hidden.
@@ -578,3 +713,4 @@ mod tests {
         assert_eq!(fan_text(2), "未知");
     }
 }
+

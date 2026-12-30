@@ -240,6 +240,49 @@ component ThemeSwitcher inherits Rectangle {
     }
 }
 
+component SegChoice inherits Rectangle {
+    in property <[string]> items;
+    in property <int> active: 0;
+    in property <length> item_w: 64px;
+    callback picked(int);
+    width: root.items.length * root.item_w + 4px;
+    height: 30px;
+    border-radius: 8px;
+    background: Tokens.seg_track;
+    property <length> inner-w: root.width - 4px;
+    Rectangle {
+        visible: root.active >= 0;
+        x: 2px + root.active * (root.inner-w / root.items.length);
+        y: 2px;
+        width: root.inner-w / root.items.length;
+        height: 26px;
+        border-radius: 6px;
+        background: Tokens.accent;
+        animate x { duration: 180ms; easing: ease-in-out; }
+    }
+    HorizontalLayout {
+        padding-left: 2px;
+        padding-right: 2px;
+        spacing: 0px;
+        for label[i] in root.items : Rectangle {
+            width: root.item_w;
+            background: transparent;
+            Text {
+                text: label;
+                font-size: 11.5px;
+                font-weight: root.active == i ? 600 : 400;
+                color: root.active == i ? Tokens.accent_fg : Tokens.muted;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            TouchArea {
+                mouse-cursor: default;
+                clicked => { root.picked(i); }
+            }
+        }
+    }
+}
+
 export component Tray inherits SystemTrayIcon {
     icon: @image-url("tray.png");
     tooltip: "Mechrevo Next";
@@ -282,8 +325,11 @@ export component Tray inherits SystemTrayIcon {
 
 export component App inherits Window {
     title: "Mechrevo Next";
-    width: 880px;
-    height: 790px;
+    icon: @image-url("tray.png");
+    preferred-width: 880px;
+    preferred-height: 960px;
+    min-width: 720px;
+    min-height: 760px;
     background: Tokens.bg;
 
     in-out property <bool> ac_online: true;
@@ -306,6 +352,9 @@ export component App inherits Window {
     in-out property <string> disp_text: "—";
     in-out property <string> disp_unit: "Hz";
     in-out property <string> disp_sub: "";
+    in-out property <string> batt_power_text: "—";
+    in-out property <string> batt_power_unit: "";
+    in-out property <string> batt_power_sub: "";
     in-out property <string> power_text: "—";
     in-out property <string> battery_pct_text: "—";
     in-out property <string> ver_text: "—";
@@ -314,6 +363,14 @@ export component App inherits Window {
     in-out property <bool> copilot_lock: false;
     in-out property <bool> turbo: false;
     in-out property <bool> locks_ready: false;
+    in-out property <string> fan_mode: "auto";
+    in-out property <int> fan_pwm: -1;
+    in-out property <bool> pm2_ok: false;
+    in-out property <string> fan_hint: "固件自动调速（EC 按温度曲线控制）";
+    in-out property <bool> battery_limit_enabled: false;
+    in-out property <int> battery_limit_lower: 0;
+    in-out property <int> battery_limit_upper: 0;
+    in-out property <string> battery_limit_hint: "未开启限充 · 默认充至 100%";
     in-out property <string> status_text: "正在连接守护进程…";
     in-out property <bool> status_err: false;
     in-out property <int> theme_mode: 0;
@@ -321,50 +378,44 @@ export component App inherits Window {
     callback set_mode(int);
     callback set_theme(int);
     callback toggle(string, int);
+    callback set_fan(string, int);
+    callback set_battery(bool, int, int);
     callback refresh();
 
     VerticalLayout {
+        padding-top: 14px;
         padding-left: 28px;
         padding-right: 28px;
-        padding-top: 20px;
         padding-bottom: 16px;
         spacing: 0px;
 
         HorizontalLayout {
-            height: 40px;
+            height: 36px;
             alignment: space-between;
             HorizontalLayout {
                 alignment: start;
                 spacing: 10px;
                 Rectangle {
-                    width: 28px;
-                    height: 28px;
+                    width: 26px;
+                    height: 26px;
+                    y: 5px;
                     border-radius: 7px;
                     background: Tokens.accent;
-                    y: 6px;
                     Text {
                         text: "M";
                         color: Tokens.accent_fg;
-                        font-size: 13px;
+                        font-size: 12.5px;
                         font-weight: 700;
                         horizontal-alignment: center;
                         vertical-alignment: center;
                     }
                 }
-                VerticalLayout {
-                    alignment: center;
-                    spacing: 0px;
-                    Text {
-                        text: "MECHREVO Next";
-                        font-size: 15px;
-                        font-weight: 700;
-                        color: Tokens.fg;
-                    }
-                    Text {
-                        text: "硬件控制中心";
-                        font-size: 11px;
-                        color: Tokens.muted;
-                    }
+                Text {
+                    text: "硬件控制中心";
+                    font-size: 14px;
+                    font-weight: 600;
+                    color: Tokens.fg;
+                    vertical-alignment: center;
                 }
             }
             HorizontalLayout {
@@ -372,16 +423,16 @@ export component App inherits Window {
                 spacing: 8px;
                 StatusPill { text: root.ac_text; ok: true; }
                 StatusPill { text: root.wmi_text; ok: root.wmi_ok; }
-                Rectangle { width: 8px; }
+                Rectangle { width: 6px; }
                 ThemeSwitcher {
-                    y: 6px;
+                    y: 4px;
                     mode: root.theme_mode;
                     selected(m) => { root.set_theme(m); }
                 }
             }
         }
 
-        Rectangle { height: 18px; }
+        Rectangle { height: 16px; }
 
         SectionHeader { title: "性能模式"; hint: "SPFM / GPFM"; }
         Rectangle { height: 8px; }
@@ -469,6 +520,131 @@ export component App inherits Window {
             }
         }
 
+        Rectangle { height: 18px; }
+
+        SectionHeader {
+            title: "风扇与电池";
+            hint: root.pm2_ok ? "PMC2 直控 · 超温/退出自动交还固件" : "PMC2 通道不可用（检查 inpoutx64 驱动）";
+        }
+        Rectangle { height: 8px; }
+        Rectangle {
+            border-radius: 14px;
+            background: Tokens.card;
+            border-width: 1px;
+            border-color: Tokens.line;
+            VerticalLayout {
+                spacing: 0px;
+                padding-left: 18px;
+                padding-right: 18px;
+                HorizontalLayout {
+                    height: 64px;
+                    spacing: 12px;
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 2px;
+                        Text {
+                            text: "风扇模式";
+                            font-size: 13px;
+                            font-weight: 500;
+                            color: Tokens.fg;
+                        }
+                        Text {
+                            text: root.fan_hint;
+                            font-size: 11px;
+                            color: Tokens.muted;
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    SegChoice {
+                        y: (parent.height - self.height) / 2;
+                        item_w: 62px;
+                        items: ["自动", "静音", "均衡", "高性能", "手动50%"];
+                        active: root.fan_mode == "auto" ? 0
+                            : (root.fan_mode == "quiet" ? 1
+                            : (root.fan_mode == "balanced" ? 2
+                            : (root.fan_mode == "performance" ? 3
+                            : (root.fan_mode == "manual" && root.fan_pwm == 50 ? 4 : -1))));
+                        picked(i) => {
+                            if (i == 0) { root.set_fan("auto", 0); }
+                            if (i == 1) { root.set_fan("quiet", 0); }
+                            if (i == 2) { root.set_fan("balanced", 0); }
+                            if (i == 3) { root.set_fan("performance", 0); }
+                            if (i == 4) { root.set_fan("manual", 50); }
+                        }
+                    }
+                }
+                Rectangle { height: 1px; background: Tokens.line2; }
+                HorizontalLayout {
+                    height: 60px;
+                    spacing: 12px;
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 2px;
+                        Text {
+                            text: "手动 PWM 微调";
+                            font-size: 13px;
+                            font-weight: 500;
+                            color: Tokens.fg;
+                        }
+                        Text {
+                            text: "固定占空比持续生效；切回自动或退出服务即恢复固件控制";
+                            font-size: 11px;
+                            color: Tokens.muted;
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    SegChoice {
+                        y: (parent.height - self.height) / 2;
+                        item_w: 62px;
+                        items: ["25%", "40%", "60%", "80%"];
+                        active: root.fan_mode == "manual" ? (root.fan_pwm == 25 ? 0 : (root.fan_pwm == 40 ? 1 : (root.fan_pwm == 60 ? 2 : (root.fan_pwm == 80 ? 3 : -1)))) : -1;
+                        picked(i) => {
+                            if (i == 0) { root.set_fan("manual", 25); }
+                            if (i == 1) { root.set_fan("manual", 40); }
+                            if (i == 2) { root.set_fan("manual", 60); }
+                            if (i == 3) { root.set_fan("manual", 80); }
+                        }
+                    }
+                }
+                Rectangle { height: 1px; background: Tokens.line2; }
+                HorizontalLayout {
+                    height: 60px;
+                    spacing: 12px;
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 2px;
+                        Text {
+                            text: "电池充电保护";
+                            font-size: 13px;
+                            font-weight: 500;
+                            color: Tokens.fg;
+                        }
+                        Text {
+                            text: root.battery_limit_hint;
+                            font-size: 11px;
+                            color: root.battery_limit_enabled ? Tokens.green : Tokens.muted;
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    SegChoice {
+                        y: (parent.height - self.height) / 2;
+                        item_w: 62px;
+                        items: ["关闭", "60%", "80%", "90%"];
+                        active: !root.battery_limit_enabled ? 0
+                            : (root.battery_limit_lower == 60 && root.battery_limit_upper == 75 ? 1
+                            : (root.battery_limit_lower == 80 && root.battery_limit_upper == 95 ? 2
+                            : (root.battery_limit_lower == 90 && root.battery_limit_upper == 95 ? 3 : -1)));
+                        picked(i) => {
+                            if (i == 0) { root.set_battery(false, 0, 0); }
+                            if (i == 1) { root.set_battery(true, 60, 75); }
+                            if (i == 2) { root.set_battery(true, 80, 95); }
+                            if (i == 3) { root.set_battery(true, 90, 95); }
+                        }
+                    }
+                }
+            }
+        }
+
         Rectangle { height: 20px; }
 
         SectionHeader { title: "实时状态"; hint: "窗口可见时每秒刷新"; }
@@ -521,10 +697,10 @@ export component App inherits Window {
                     }
                     Rectangle { width: 1px; height: 64px; y: 22px; background: Tokens.line2; }
                     MetricCell {
-                        label: "显示刷新率";
-                        value: root.disp_text;
-                        unit: root.disp_unit;
-                        sub: root.disp_sub;
+                        label: "电池功耗";
+                        value: root.batt_power_text;
+                        unit: root.batt_power_unit;
+                        sub: root.batt_power_sub;
                     }
                 }
             }
@@ -615,3 +791,5 @@ export component App inherits Window {
         }
     }
 }
+
+

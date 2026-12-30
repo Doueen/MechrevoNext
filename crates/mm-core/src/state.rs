@@ -33,6 +33,9 @@ pub struct SystemState {
     pub display: DisplayState,
     pub cpu_pct: f32,
     pub thermal_c: Option<f32>,
+    pub battery_power_w: Option<f32>,
+    pub battery_voltage_v: Option<f32>,
+    pub battery_power_state: Option<String>,
 }
 
 impl SystemState {
@@ -59,6 +62,9 @@ impl SystemState {
             display: DisplayState::default(),
             cpu_pct: 0.0,
             thermal_c: None,
+            battery_power_w: None,
+            battery_voltage_v: None,
+            battery_power_state: None,
         };
         if let Some(w) = w {
             s.wmi_ver = w.interface_version().ok();

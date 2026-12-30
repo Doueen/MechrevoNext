@@ -9,6 +9,77 @@
 
 mod proto {
     use serde_json::{json, Value};
+    use mm_core::fan_curve::{validate_fixed_pwm, validate_points, FanCurvePoint, FanControl};
+    use mm_core::pm2::validate_battery_limit;
+
+    pub fn parse_fan_control(req: &Value) -> Result<FanControl, String> {
+        let mode = req
+            .get("mode")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "missing 'mode'".to_string())?;
+        match mode {
+            "auto" => Ok(FanControl::Auto),
+            "manual" | "fixed" => {
+                let pwm = req
+                    .get("pwm")
+                    .and_then(|v| v.as_u64())
+                    .ok_or_else(|| "missing or invalid integer 'pwm'".to_string())?;
+                let pwm = u8::try_from(pwm).map_err(|_| "pwm out of u8 range".to_string())?;
+                validate_fixed_pwm(pwm)?;
+                Ok(FanControl::Fixed { pwm })
+            }
+            "quiet" | "balanced" | "performance" => {
+                let pts = mm_core::fan_curve::preset_curve(mode).unwrap();
+                Ok(FanControl::Curve { points: pts })
+            }
+            "curve" | "custom" => {
+                let arr = req
+                    .get("points")
+                    .and_then(|v| v.as_array())
+                    .ok_or_else(|| "missing 'points' array".to_string())?;
+                let mut pts = Vec::with_capacity(arr.len());
+                for item in arr {
+                    let temp_c = item
+                        .get("temp_c")
+                        .and_then(|v| v.as_f64())
+                        .ok_or_else(|| "point missing numeric 'temp_c'".to_string())? as f32;
+                    let pwm_u64 = item
+                        .get("pwm")
+                        .and_then(|v| v.as_u64())
+                        .ok_or_else(|| "point missing integer 'pwm'".to_string())?;
+                    let pwm = u8::try_from(pwm_u64).map_err(|_| "point pwm out of range".to_string())?;
+                    pts.push(FanCurvePoint { temp_c, pwm });
+                }
+                validate_points(&pts)?;
+                Ok(FanControl::Curve { points: pts })
+            }
+            _ => Err(format!("unknown fan mode: {mode}")),
+        }
+    }
+
+    /// Ok(Some((enabled, lower, upper))) or Ok(None) to disable-and-clear.
+    pub fn parse_battery_set(req: &Value) -> Result<Option<(bool, u8, u8)>, String> {
+        let enabled = req
+            .get("enabled")
+            .and_then(|v| v.as_bool())
+            .ok_or_else(|| "missing boolean 'enabled'".to_string())?;
+        if !enabled {
+            return Ok(None);
+        }
+        let lower = req
+            .get("lower")
+            .and_then(|v| v.as_u64())
+            .ok_or_else(|| "missing integer 'lower' (T1 stop-charge %)".to_string())?;
+        let upper = req.get("upper").and_then(|v| v.as_u64()).unwrap_or(100);
+        let lower = u8::try_from(lower).map_err(|_| "lower out of u8 range".to_string())?;
+        let upper = u8::try_from(upper).map_err(|_| "upper out of u8 range".to_string())?;
+        validate_battery_limit(true, lower, upper)?;
+        Ok(Some((true, lower, upper)))
+    }
+
+    pub fn is_write_cmd(cmd: &str) -> bool {
+        matches!(cmd, "set" | "fan_set" | "battery_set")
+    }
 
     /// Validate a `set` command before touching firmware. Never defaults a
     /// missing/invalid value to 0, and only allows documented mode values.
@@ -71,6 +142,20 @@ mod proto {
                 assert!(parse_set(&bad).is_err(), "should reject {bad}");
             }
         }
+
+        #[test]
+        fn fan_and_battery_validation() {
+            assert!(parse_fan_control(&serde_json::json!({"mode":"auto"})).is_ok());
+            assert!(parse_fan_control(&serde_json::json!({"mode":"manual","pwm":50})).is_ok());
+            assert!(parse_fan_control(&serde_json::json!({"mode":"manual","pwm":5})).is_err());
+            assert!(parse_fan_control(&serde_json::json!({"mode":"quiet"})).is_ok());
+            assert!(parse_fan_control(&serde_json::json!({"mode":"bogus"})).is_err());
+            assert!(parse_battery_set(&serde_json::json!({"enabled":true,"lower":80})).unwrap() == Some((true, 80, 100)));
+            assert!(parse_battery_set(&serde_json::json!({"enabled":false})).unwrap().is_none());
+            assert!(parse_battery_set(&serde_json::json!({"enabled":true,"lower":10})).is_err());
+            assert!(is_write_cmd("fan_set") && is_write_cmd("battery_set") && is_write_cmd("set"));
+            assert!(!is_write_cmd("state"));
+        }
     }
 }
 
@@ -98,6 +183,11 @@ mod svc {
     };
 
     use mm_core::sensors::CpuSampler;
+    use mm_core::battery::BatterySensor;
+    use mm_core::fan_curve::{
+        curve_pwm_at, should_fallback_to_auto, FanControl, FAN_TICK_INTERVAL_SECS,
+    };
+    use mm_core::pm2::{BatteryLimit, Inpoutx64, Pm2};
     use mm_core::state::SystemState;
     use mm_core::thermal::ThermalSensor;
     use mm_core::wmi::OemWmi;
@@ -110,6 +200,267 @@ mod svc {
 
     const MAX_LINE_LEN: usize = 64 * 1024;
     const MAX_CONNECTIONS: usize = 32;
+
+    struct FanBatteryController {
+        pm2: Option<Pm2<Inpoutx64>>,
+        fan_control: FanControl,
+        fan_fallback: Option<String>,
+        last_fan_tick: Instant,
+        last_temp_c: Option<f32>,
+        last_temp_at: Option<Instant>,
+        battery_cache: Option<BatteryLimit>,
+        last_battery_read: Instant,
+    }
+
+    impl FanBatteryController {
+        fn new() -> Self {
+            let pm2 = match Pm2::open() {
+                Ok(mut p) => {
+                    // Startup safety net: never assume EC is in auto fan mode.
+                    // If a previous mmd instance was killed (Task Manager / power
+                    // loss of the process), D6 manual PWM persists in the EC.
+                    // Always hand control back to firmware on daemon startup and
+                    // verify by observing RPM settling / free to change.
+                    match p.restore_auto() {
+                        Ok(()) => log_error("startup safety: D5 10 sent (fans handed back to EC auto)"),
+                        Err(e) => log_error(&format!("startup safety: D5 10 failed: {e:#}")),
+                    }
+                    Some(p)
+                }
+                Err(e) => {
+                    log_error(&format!("pm2 open failed: {e:#}"));
+                    None
+                }
+            };
+            Self {
+                pm2,
+                fan_control: FanControl::Auto,
+                fan_fallback: None,
+                last_fan_tick: Instant::now() - Duration::from_secs(FAN_TICK_INTERVAL_SECS),
+                last_temp_c: None,
+                last_temp_at: None,
+                battery_cache: None,
+                last_battery_read: Instant::now() - Duration::from_secs(10),
+            }
+        }
+
+        fn force_restore_auto_best_effort(&mut self, reason: &str) {
+            if let Some(pm2) = self.pm2.as_mut() {
+                for attempt in 1..=3 {
+                    match pm2.restore_auto() {
+                        Ok(()) => {
+                            log_error(&format!("{reason}: D5 10 sent on attempt {attempt}"));
+                            break;
+                        }
+                        Err(e) => {
+                            log_error(&format!("{reason}: D5 10 attempt {attempt} failed: {e:#}"));
+                            std::thread::sleep(Duration::from_millis(50));
+                        }
+                    }
+                }
+            }
+            self.fan_control = FanControl::Auto;
+        }
+
+
+        fn mode_label(&self) -> &'static str {
+            match &self.fan_control {
+                FanControl::Auto => "auto",
+                FanControl::Fixed { .. } => "manual",
+                FanControl::Curve { points } => {
+                    let preset_labels = [
+                        ("quiet", mm_core::fan_curve::preset_curve("quiet").unwrap()),
+                        ("balanced", mm_core::fan_curve::preset_curve("balanced").unwrap()),
+                        ("performance", mm_core::fan_curve::preset_curve("performance").unwrap()),
+                    ];
+                    for (name, p) in preset_labels {
+                        if *points == p {
+                            return name;
+                        }
+                    }
+                    "custom"
+                }
+            }
+        }
+
+        fn target_pwm_for_temp(&self, temp_c: f32) -> Option<u8> {
+            match &self.fan_control {
+                FanControl::Auto => None,
+                FanControl::Fixed { pwm } => Some(*pwm),
+                FanControl::Curve { points } => Some(curve_pwm_at(points, temp_c)),
+            }
+        }
+
+        fn apply_manual_now(&mut self, control: &FanControl, temp: Option<f32>) -> Result<(), String> {
+            let Some(pm2) = self.pm2.as_mut() else {
+                return Err("pm2 (inpoutx64) not available".into());
+            };
+            match control {
+                FanControl::Auto => pm2.restore_auto().map_err(|e| format!("{e:#}")),
+                FanControl::Fixed { pwm } => {
+                    pm2.set_pwm_percent(*pwm).map_err(|e| format!("{e:#}"))
+                }
+                FanControl::Curve { .. } => {
+                    let t = temp.ok_or_else(|| "temperature unavailable for curve".to_string())?;
+                    let target = match control {
+                        FanControl::Curve { points } => curve_pwm_at(points, t),
+                        _ => unreachable!(),
+                    };
+                    pm2.set_pwm_percent(target).map_err(|e| format!("{e:#}"))
+                }
+            }
+        }
+
+        fn set_fan(&mut self, control: FanControl, thermal: Option<&ThermalSensor>) -> Result<(), String> {
+            let temp = thermal.and_then(|ts| ts.hottest_celsius().ok().flatten());
+            if let Some(t) = temp {
+                self.last_temp_c = Some(t);
+                self.last_temp_at = Some(Instant::now());
+            }
+            self.apply_manual_now(&control, temp)?;
+            self.fan_control = control;
+            self.fan_fallback = None;
+            self.last_fan_tick = Instant::now();
+            Ok(())
+        }
+
+        fn set_battery(&mut self, parsed: Option<(bool, u8, u8)>) -> Result<BatteryLimit, String> {
+            let Some(pm2) = self.pm2.as_mut() else {
+                return Err("pm2 (inpoutx64) not available".into());
+            };
+            let res = match parsed {
+                None => pm2.disable_battery_limit(),
+                Some((en, lo, hi)) => pm2.set_battery_limit(en, lo, hi),
+            };
+            match res {
+                Ok(b) => {
+                    self.battery_cache = Some(b);
+                    self.last_battery_read = Instant::now();
+                    Ok(b)
+                }
+                Err(e) => {
+                    if let Ok(cur) = pm2.read_battery_limit() {
+                        self.battery_cache = Some(cur);
+                    }
+                    Err(format!("{e:#}"))
+                }
+            }
+        }
+
+        fn fallback_to_auto(&mut self, reason: String) {
+            self.force_restore_auto_best_effort("fan fallback");
+            self.fan_fallback = Some(reason.clone());
+            log_error(&format!("fan control reverted to EC auto: {reason}"));
+        }
+
+        fn tick(&mut self, thermal: Option<&ThermalSensor>) {
+            if self.last_temp_at.map(|t| t.elapsed() >= Duration::from_secs(1)).unwrap_or(true) {
+                if let Some(ts) = thermal {
+                    if let Ok(Some(t)) = ts.hottest_celsius() {
+                        self.last_temp_c = Some(t);
+                        self.last_temp_at = Some(Instant::now());
+                    }
+                }
+            }
+
+            if !matches!(self.fan_control, FanControl::Auto) {
+                let age = self
+                    .last_temp_at
+                    .map(|t| t.elapsed().as_secs_f64())
+                    .unwrap_or(999.0);
+                if let Some(reason) = should_fallback_to_auto(self.last_temp_c, age) {
+                    self.fallback_to_auto(reason.to_string());
+                } else if self.last_fan_tick.elapsed() >= Duration::from_secs(FAN_TICK_INTERVAL_SECS) {
+                    let target = self.last_temp_c.and_then(|t| self.target_pwm_for_temp(t));
+                    if let (Some(pm2), Some(pwm)) = (self.pm2.as_mut(), target) {
+                        if let Err(e) = pm2.set_pwm_percent(pwm) {
+                            self.fallback_to_auto(format!("fan write failed: {e:#}"));
+                        } else {
+                            self.last_fan_tick = Instant::now();
+                        }
+                    }
+                }
+            }
+
+            if self.pm2.is_some() && self.last_battery_read.elapsed() >= Duration::from_secs(5) {
+                if let Ok(b) = self.pm2.as_mut().unwrap().read_battery_limit() {
+                    self.battery_cache = Some(b);
+                }
+                self.last_battery_read = Instant::now();
+            }
+        }
+
+        fn attach_to_json(&self, v: &mut Value) {
+            if let Value::Object(ref mut m) = v {
+                m.insert("fan_mode".into(), Value::String(self.mode_label().to_string()));
+                let pwm = match self.fan_control {
+                    FanControl::Fixed { pwm } => Some(pwm),
+                    _ => None,
+                };
+                m.insert(
+                    "fan_pwm".into(),
+                    pwm.map(|p| json!(p)).unwrap_or(Value::Null),
+                );
+                m.insert(
+                    "fan_fallback".into(),
+                    self.fan_fallback
+                        .as_ref()
+                        .map(|s| Value::String(s.clone()))
+                        .unwrap_or(Value::Null),
+                );
+                m.insert("pm2_ok".into(), Value::Bool(self.pm2.is_some()));
+                m.insert(
+                    "battery_limit".into(),
+                    serde_json::to_value(&self.battery_cache).unwrap_or(Value::Null),
+                );
+            }
+        }
+    }
+
+    impl Drop for FanBatteryController {
+        fn drop(&mut self) {
+            if !matches!(self.fan_control, FanControl::Auto) {
+                self.force_restore_auto_best_effort("drop safety");
+            }
+            // Battery charge limit is intentional persistent EC state: never reset on exit.
+        }
+    }
+
+    fn snapshot_with_control(
+        w: Option<&OemWmi>,
+        thermal: Option<&ThermalSensor>,
+        cpu: &mut CpuSampler,
+        ctrl: &FanBatteryController,
+        batt: Option<&BatterySensor>,
+        last_batt: &mut Option<(f32, bool, bool, f32, Instant)>,
+    ) -> Value {
+        let mut st = SystemState::collect(w, thermal, cpu);
+        let need_batt = last_batt
+            .as_ref()
+            .map(|b| b.4.elapsed() >= Duration::from_millis(900))
+            .unwrap_or(true);
+        if need_batt {
+            if let Some(bs) = batt {
+                if let Ok((pw, chg, dis, v)) = bs.sample() {
+                    *last_batt = Some((pw, chg, dis, v, Instant::now()));
+                }
+            }
+        }
+        if let Some((pw, chg, dis, v, _)) = last_batt.as_ref() {
+            st.battery_power_w = Some(*pw);
+            st.battery_voltage_v = Some(*v);
+            st.battery_power_state = Some(if *dis {
+                "电池放电".to_string()
+            } else if *chg {
+                "正在充电".to_string()
+            } else {
+                "未充电 / 已限充".to_string()
+            });
+        }
+        let mut v = serde_json::to_value(&st).unwrap_or(Value::Null);
+        ctrl.attach_to_json(&mut v);
+        v
+    }
 
     pub fn log_error(msg: &str) {
         eprintln!("mmd: {msg}");
@@ -237,6 +588,9 @@ mod svc {
         w: Option<&OemWmi>,
         thermal: Option<&ThermalSensor>,
         cpu: &mut CpuSampler,
+        ctrl: &mut FanBatteryController,
+        batt: Option<&BatterySensor>,
+        last_batt: &mut Option<(f32, bool, bool, f32, Instant)>,
         req: &Value,
         trusted_writer: bool,
     ) -> Value {
@@ -244,10 +598,47 @@ mod svc {
         match cmd {
             "ping" => json!({"ok": true, "pong": true}),
             "state" => {
-                let st = SystemState::collect(w, thermal, cpu);
-                let mut v = serde_json::to_value(&st).unwrap_or(Value::Null);
+                ctrl.tick(thermal);
+                let mut v = snapshot_with_control(w, thermal, cpu, ctrl, batt, last_batt);
                 if let Value::Object(ref mut m) = v {
                     m.insert("ok".into(), Value::Bool(true));
+                }
+                v
+            }
+            "fan_set" => {
+                if !trusted_writer {
+                    return proto::error_value("fan_set denied: client process is not at Medium+ integrity level");
+                }
+                let parsed = match proto::parse_fan_control(req) {
+                    Ok(c) => c,
+                    Err(e) => return proto::error_value(e),
+                };
+                let result = ctrl.set_fan(parsed, thermal);
+                ctrl.tick(thermal);
+                let mut v = snapshot_with_control(w, thermal, cpu, ctrl, batt, last_batt);
+                if let Value::Object(ref mut m) = v {
+                    m.insert("ok".into(), Value::Bool(result.is_ok()));
+                    if let Err(e) = result {
+                        m.insert("error".into(), Value::String(e));
+                    }
+                }
+                v
+            }
+            "battery_set" => {
+                if !trusted_writer {
+                    return proto::error_value("battery_set denied: client process is not at Medium+ integrity level");
+                }
+                let parsed = match proto::parse_battery_set(req) {
+                    Ok(p) => p,
+                    Err(e) => return proto::error_value(e),
+                };
+                let result = ctrl.set_battery(parsed);
+                let mut v = snapshot_with_control(w, thermal, cpu, ctrl, batt, last_batt);
+                if let Value::Object(ref mut m) = v {
+                    m.insert("ok".into(), Value::Bool(result.is_ok()));
+                    if let Err(e) = result {
+                        m.insert("error".into(), Value::String(e));
+                    }
                 }
                 v
             }
@@ -271,16 +662,15 @@ mod svc {
                 };
                 match r {
                     Ok(()) => {
-                        let st = SystemState::collect(Some(w), thermal, cpu);
-                        let mut v = serde_json::to_value(&st).unwrap_or(Value::Null);
+                        ctrl.tick(thermal);
+                        let mut v = snapshot_with_control(Some(w), thermal, cpu, ctrl, batt, last_batt);
                         if let Value::Object(ref mut m) = v {
                             m.insert("ok".into(), Value::Bool(true));
                         }
                         v
                     }
                     Err(e) => {
-                        let st = SystemState::collect(Some(w), thermal, cpu);
-                        let mut v = serde_json::to_value(&st).unwrap_or(Value::Null);
+                        let mut v = snapshot_with_control(Some(w), thermal, cpu, ctrl, batt, last_batt);
                         if let Value::Object(ref mut m) = v {
                             m.insert("ok".into(), Value::Bool(false));
                             m.insert("error".into(), Value::String(format!("{e:#}")));
@@ -301,30 +691,42 @@ mod svc {
         },
     }
 
-    fn read_line_bounded(reader: &mut BufReader<TcpStream>, stop: &AtomicBool) -> Option<std::io::Result<Option<String>>> {
+    enum ReadEvent {
+        Line(String),
+        Timeout,
+        Eof,
+        Stopped,
+    }
+
+    fn read_line_bounded(reader: &mut BufReader<TcpStream>, stop: &AtomicBool) -> std::io::Result<ReadEvent> {
         let mut buf = Vec::with_capacity(256);
         loop {
             if stop.load(Ordering::Relaxed) {
-                return None;
+                return Ok(ReadEvent::Stopped);
             }
             match reader.fill_buf() {
                 Ok(slice) => {
                     if slice.is_empty() {
-                        return Some(Ok(if buf.is_empty() { None } else { String::from_utf8(buf).ok() }));
+                        if buf.is_empty() {
+                            return Ok(ReadEvent::Eof);
+                        }
+                        return String::from_utf8(buf)
+                            .map(ReadEvent::Line)
+                            .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid utf-8"));
                     }
                     if let Some(pos) = slice.iter().position(|&b| b == b'\n') {
                         if buf.len() + pos > MAX_LINE_LEN {
                             reader.consume(pos + 1);
-                            return Some(Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "line too long")));
+                            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "line too long"));
                         }
                         buf.extend_from_slice(&slice[..pos]);
                         reader.consume(pos + 1);
-                        return Some(String::from_utf8(buf).map(Some).map_err(|_| {
-                            std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid utf-8")
-                        }));
+                        return String::from_utf8(buf)
+                            .map(ReadEvent::Line)
+                            .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid utf-8"));
                     } else {
                         if buf.len() + slice.len() > MAX_LINE_LEN {
-                            return Some(Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "line too long")));
+                            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "line too long"));
                         }
                         buf.extend_from_slice(slice);
                         let n = slice.len();
@@ -332,11 +734,15 @@ mod svc {
                     }
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => {
-                    // Re-check `stop` so idle keep-alive sockets never stall shutdown.
+                    if !buf.is_empty() {
+                        // Partial line in flight: keep accumulating after brief backoff.
+                        std::thread::sleep(Duration::from_millis(20));
+                        continue;
+                    }
                     std::thread::sleep(Duration::from_millis(20));
-                    continue;
+                    return Ok(ReadEvent::Timeout);
                 }
-                Err(e) => return Some(Err(e)),
+                Err(e) => return Err(e),
             }
         }
     }
@@ -350,13 +756,12 @@ mod svc {
         let mut out = stream;
         loop {
             let line = match read_line_bounded(&mut reader, &stop) {
-                None => break,
-                Some(Ok(None)) => {
-                    if stop.load(Ordering::Relaxed) { break; }
+                Ok(ReadEvent::Stopped | ReadEvent::Eof) => break,
+                Ok(ReadEvent::Timeout) => {
                     continue;
                 }
-                Some(Ok(Some(s))) => s,
-                Some(Err(_)) => break,
+                Ok(ReadEvent::Line(s)) => s,
+                Err(_) => break,
             };
             let line = line.trim();
             if line.is_empty() {
@@ -371,7 +776,8 @@ mod svc {
                 }
             };
             let (rtx, rrx) = std::sync::mpsc::sync_channel::<Value>(1);
-            let trusted_writer = if req.get("cmd").and_then(|c| c.as_str()) == Some("set") {
+            let cmd_name = req.get("cmd").and_then(|c| c.as_str()).unwrap_or("");
+            let trusted_writer = if proto::is_write_cmd(cmd_name) {
                 *writer_checked.get_or_insert_with(|| {
                     is_trusted_client(&out)
                 })
@@ -424,16 +830,20 @@ mod svc {
             };
             let thermal = ThermalSensor::new().ok();
             let mut cpu = CpuSampler::new();
+            let mut ctrl = FanBatteryController::new();
+            let batt = BatterySensor::new().ok();
+            let mut last_batt: Option<(f32, bool, bool, f32, Instant)> = None;
             let mut last_idle_sample = Instant::now() - Duration::from_secs(1);
             loop {
                 while let Ok(job) = rx.try_recv() {
                     let Job::Req { req, trusted_writer, reply } = job;
-                    let resp = handle_request(wmi.as_ref(), thermal.as_ref(), &mut cpu, &req, trusted_writer);
+                    let resp = handle_request(wmi.as_ref(), thermal.as_ref(), &mut cpu, &mut ctrl, batt.as_ref(), &mut last_batt, &req, trusted_writer);
                     let _ = reply.send(resp);
                 }
                 if stop_worker.load(Ordering::SeqCst) {
                     break;
                 }
+                ctrl.tick(thermal.as_ref());
                 // Keep the delta-based CPU sampler warm even when idle.
                 if last_idle_sample.elapsed() >= Duration::from_secs(1) {
                     let _ = cpu.sample();

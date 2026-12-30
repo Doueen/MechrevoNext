@@ -193,7 +193,7 @@ ITE IT5571 EC（EC 版本 1.7.0）。
 
 - **H2RAM 实测（只读）**：映射物理 `0xFEEC2300` 长 `0x100`，与 EC XRAM `0x0300..0x03FF` 一一对应：
   - `FNS0`（`+0x3B` u16）= `6178`、`FNS1`（`+0x3D`）= `6039`，与 `mmd` WMI `fans:[6178,6039]` **完全一致**；`FTVL`（`+0x3F`）= `2` 与 `perf_mode=2` 一致。
-  - `TEMP` 在 `+0xFE`（实测 `55`），电池信息区 `+0x80..0xA0` 为 ACPI 电池状态块。注意 `+0x94` 是 ACPI `RSOL` 不是 SOC。
+  - `TEMP` 在 `+0xFE`（实测 `55`），电池信息区 `+0x80..0xA0` 为 ACPI 电池状态块（含 SOC 百分比与状态位；关闭充电限制后阈值区仍保留写入值，关闭限充需显式清零阈值）。
   - 此映射**不需要 WMI（非管理员也能做风扇/温度/EC 遥测采集）**，但当前服务仍以 SYSTEM 运行，无权限问题；`inpoutx64` 非本工具安装，卸载 OEM 时需留意是否随之移除。
 - **PMC2 只读实测**：`F1 12`（限充状态）返回 `0x00`、`F1 13`（T1）返回 `0x00`、`F1 14`（T2）返回 `0x00`，`status_after=0x00`，说明本机当前未开启 PMC2 电池限充（`0xF1 0x10` 关闭态读数为 0），读取流程在本机握手成功、无超时、无残留输出字节。
 
@@ -202,3 +202,48 @@ ITE IT5571 EC（EC 版本 1.7.0）。
 - 前端 `Fan/Table` 主题存在；`ModeProfile` 的 `FAN.TableName` 引用 `M1T1..M4T5`（对应 `FanTable_Manager1p5`）。
 - **风扇表写入 EC 的 XRAM 基址**（`RamFan1p5_ECSpec`：CPU `UpT` `0xF00=3840`、`DownT` `0xF10=3856`、`Duty` `0xF20=3872`，GPU `0xF30/0xF40/0xF50`，状态/控制字节 `3933/3934/3935`）尚未在本机 XRAM 验证（这些地址超出 H2RAM 的 256B `0x300..0x3FF` 窗口，标准 ACPI EC `0x62/0x66` 的 `0x80` 读命令在本机握手后未返回 OBF，说明 ITE 本机 EC 读接口非标准 16 位地址序列或未开放）。
 - **严格按 AGENTS.md**：未做任何风扇曲线或电池限充写操作。后续如要实现电池限充写（PMC2 `F1 11` / `F2` / `F3`），必须先做快照与限值硬上限（T1/T2 ∈ 20..100 且 T2 ≥ T1）、写后 `F1 13/14` 回读校验、测后恢复原值，并经用户明确授权。
+
+## 2026-12-30 PM2 风扇/电池写入验证与功能落地（用户授权后实测）
+
+### 本机实测通过的风扇写命令（IT5571 PMC2，经 `\\.\inpoutx64`）
+- `D6 raw`（设置双风扇直接 PWM）：`raw = round(percent * 255 / 100)`（`0..255` 编码，发 100 只是 39%）。写后 EC 保持该占空比，无需周期重发。
+- `D5 10`（恢复自动）：清除手动占空比目标，EC 按固件温度曲线自然调速。
+- `D7 units` / `D8 units`（风扇 0 / 风扇 1 独立 RPM 闭环）：`units = round(rpm / 100)`；本机测试目标 4500/5500 RPM，约 3s 收敛到 4445/5458 RPM。软件曲线最终采用 `D6` 百分比控制（跨温度段更直观且线性已验证）。
+- 风扇 RPM 只读查询：`D5 0x18/0x19`（风扇 0 低/高字节）与 `D5 0x16/0x17`（风扇 1），`low + 256*high` 直接为 RPM；用高字节两次采样一致性校验防撕裂。
+
+### 电池充电限充写协议（已本机验证）
+- 顺序：`F1 10`（关闭）→ `F3 upper`（写 T2，有回显且回显==写入值）→ `F2 lower`（写 T1，回显==写入值）→ 若启用再发 `F1 11`（启用）。
+- 回读：`F1 12`（启用 0/1）、`F1 13`（T1 %）、`F1 14`（T2 %）。**关闭开关不会清空 T1/T2 寄存器**（实测关闭后仍读到 `[0, 80, 100]`），因此「关闭限充」接口会显式写入并清零为 `0/0/0`。
+- **滞回参数与关闭恢复实测修正（2026-12-30 晚间复核）**：
+  - 在 P916F-STX（AMD，EC BIOS 1.15）上，`enabled=true` 时必须保证 `T2 > T1` 且留有滞回区间（实测 `80/95` 正常充电，`80/100` 会锁死不充，写 `0/0` 也会触发异常停充/放电）；当前 UI 预设改为 `60/75`、`80/95`、`90/95`。
+  - **关闭限充不能清零为 `0/0`**：`0/0` 会让电池锁在「不充不放」状态。`disable_battery_limit()` 现改为发 `F1 10` 关闭后写入 `lower=100, upper=100`（回读 `enabled=0, lower=100, upper=100`），实测电池立即恢复正常充电。`restore_battery_limit` 遇到 `0/0` 快照也会自动走关闭恢复路径。
+  - PMC2 写入的回显（`F2/F3` 返回参数）与 `F1 12/13/14` 回读一致**只证明邮箱命令被接收，不等于电池已停充**——验证限充是否生效必须同时看 `BatteryStatus` 的 `ChargeRate/DischargeRate` 实际充放电功率。外部脚本不得与 `mmd` 并发读写 PMC2（否则命令/响应字节流交错导致 OBF 超时）。
+- **电池功耗数据源（已实现）**：`mmd` 新增 `BatterySensor`（复用 `root\WMI` COM 会话查询 `BatteryStatus`），读取 `ChargeRate`/`DischargeRate`（mW）与 `Voltage`（mV），在 `state` RPC 输出 `battery_power_w`（充电正数、放电负数、保持 0）、`battery_voltage_v`、`battery_power_state`，每 900ms 节流刷新一次。UI 实时状态网格第 6 格改为「电池功耗」（如 `+9.4 W · 13.34 V 正在充电`）。
+
+### 软件曲线与工程实现（本轮落地）
+- 未直接刷写 EC 风扇表：本机型配置 `fan_custom_curve=false`，原生曲线表在 XRAM `0x0F00+`（超出 H2RAM 窗口且本机无 XRAM 写通道）。改为 `mmd` 内软件风扇曲线引擎：
+  - 模式：`auto`（`D5 10`）、`quiet` / `balanced` / `performance` 预设曲线、自定义温度-PWM 点（`fan_set mode=curve points=[{temp_c,pwm},...]`）、手动固定 PWM `manual`（10..100%）。
+  - 参数硬校验：手动 PWM ∈ `10..100`；曲线 2..16 个点，`temp_c` 在 `30..95°C` 严格递增，`pwm` 在 `10..100` 单调不减。
+  - 安全兜底：曲线每 2s tick 按最新温度下发 `D6`；温度读取失败、样本超过 6s 未更新或温度 ≥88°C 时立即 `D5 10` 交还 EC；服务停止 / controller Drop 时若处于非 Auto 模式自动恢复 EC 自动。
+  - 电池限充为 EC 持久状态，**服务退出时不重置电池限充**；电池写入失败自动回滚到写前快照。
+  - 新增 RPC 写命令 `fan_set` / `battery_set` 与 `set` 一样纳入 `trusted_writer`（Medium+ IL）检查。
+- 实机 RPC 验证（通过 `scripts/install.ps1` 部署到 `C:\Program Files\MechrevoNext\` 后）：
+  - 非法参数 `fan_set pwm=5`、`battery_set lower=10` 正确拒绝且不改硬件。
+  - 静音曲线在 `thermal_c≈39.1°C` 时将风扇从约 `4382/4178 RPM` 降至 `2665/2601 RPM`；切回 `auto` 后 `fan_mode` 恢复 `auto`。
+  - `battery_set {enabled:true,lower:80,upper:100}` 回读 `{"enabled":true,"lower":80,"upper":100}`；关闭后恢复 `{"enabled":false,"lower":0,"upper":0}`。
+- **顺手修复连接槽位泄漏 bug**：原 `read_line_bounded` 在客户端关闭连接（EOF）时返回 `Ok(None)`，而 `serve_conn` 把 `Ok(None)` 当成超时 `continue`，导致短连接关闭后线程永不退出、`active` 连接数只增不减，最终触发 `too many connections`（上限 32）。修复为区分 `ReadEvent::Line / Timeout / Eof / Stopped`，EOF 立即退出连接线程并回收 `active` 槽位；实测连续 50 个短连接 ping 全部成功（50/50）。
+- **SCM 停止自动恢复验证**：手动 PWM 55%（转速降到 5615/5431 RPM）→ `Stop-Service mmd` 正常停止后，独立 PM2 探测确认转速已回升到 6039/5891 RPM（EC 自动接管），重启后 `fan_mode=auto`、电池限充仍为 `0/0/0`（未被服务重启篡改）。
+- **启动自动恢复保险（防强杀残留）**：若 `mmd` 被任务管理器强杀，`Drop` 不会执行，D6 手动占空比会留在 EC 中。现已在 `FanBatteryController::new()` 启动时主动发一次 `D5 10` 交还 EC 自动，且 `Drop` / `fallback_to_auto` 的恢复均带 3 次重试。部署后日志已确认输出 `startup safety: D5 10 sent (fans handed back to EC auto)`。
+
+## 2026-12-30 深色模式白色标题栏修复
+- 原生标题栏默认由 DWM 按浅色绘制，与 Slint 深色主题不一致。
+- 尝试 `no-frame: true` + 自绘 `WindowMoveArea` 标题栏时发现：Slint 1.19 的 winit 后端在 `no-frame` 下启用透明窗口（`wants_transparent`），软件渲染器（`renderer-software`）在 Windows 上会出现局部重绘透明穿孔、图标碎片残影，因此放弃 `no-frame`。
+- 最终方案：保留原生窗口边框（原生 Snap、拖动、缩放、阴影全部可靠），用 `DwmSetWindowAttribute` 设置：
+  - 属性 `20`（`DWMWA_USE_IMMERSIVE_DARK_MODE`）跟随 dark/light；
+  - Windows 11 属性 `35`（`DWMWA_CAPTION_COLOR`）与 `34`（`DWMWA_BORDER_COLOR`）设为当前主题背景色（深色 `#161619` → COLORREF `0x00191916`；浅色 `#f5f5f7` → `0x00f7f5f5`）；
+  - 属性 `36`（`DWMWA_TEXT_COLOR`）设为当前主题前景色；
+  - 最后发 `SetWindowPos(..., SWP_FRAMECHANGED)` 强制立即重绘非客户区。
+  - 调用时机：`apply_theme()` 与 `ui.show()` 之后（此时原生 HWND 已创建）。
+- 实机验证（真实鼠标点击「深色」/「浅色」，采样截图中心像素）：
+  - 深色：标题栏 RGB `(22, 22, 25)` == 页面背景 RGB `(22, 22, 25)`；
+  - 浅色：标题栏 RGB `(245, 245, 247)` == 页面背景 RGB `(245, 245, 247)`。
