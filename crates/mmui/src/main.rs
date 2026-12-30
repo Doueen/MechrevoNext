@@ -233,19 +233,71 @@ fn apply_state(ui: &App, v: &Value) {
     }
 }
 
-fn system_dark_mode() -> bool {
-    let out = std::process::Command::new("reg")
-        .args([
-            "query",
-            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
-            "/v",
-            "AppsUseLightTheme",
-        ])
-        .output();
-    match out {
-        Ok(o) => String::from_utf8_lossy(&o.stdout).contains("0x0"),
-        Err(_) => false,
+/// Direct Win32 registry helpers (NEVER spawn `reg.exe` — a console subprocess
+/// spawned from a GUI app pops/flashes a black console window).
+#[cfg(windows)]
+fn reg_read_dword(subkey: &str, value: &str) -> Option<u32> {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, REG_DWORD,
+    };
+    let k: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
+    let v: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(k.as_ptr()), None, KEY_READ, &mut hkey).is_err() {
+            return None;
+        }
+        let mut ty = REG_DWORD;
+        let mut data: u32 = 0;
+        let mut cb = std::mem::size_of::<u32>() as u32;
+        let res = RegQueryValueExW(
+            hkey,
+            PCWSTR(v.as_ptr()),
+            None,
+            Some(&mut ty),
+            Some(&mut data as *mut u32 as *mut u8),
+            Some(&mut cb),
+        );
+        let _ = RegCloseKey(hkey);
+        if res.is_ok() && ty == REG_DWORD { Some(data) } else { None }
     }
+}
+
+#[cfg(not(windows))]
+fn reg_read_dword(_subkey: &str, _value: &str) -> Option<u32> { None }
+
+#[cfg(windows)]
+fn reg_write_dword(subkey: &str, value: &str, data: u32) {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegCreateKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_DWORD,
+        REG_OPTION_NON_VOLATILE,
+    };
+    let k: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
+    let v: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegCreateKeyExW(
+            HKEY_CURRENT_USER, PCWSTR(k.as_ptr()), None, None,
+            REG_OPTION_NON_VOLATILE, KEY_WRITE, None, &mut hkey, None,
+        ).is_err() {
+            return;
+        }
+        let _ = RegSetValueExW(hkey, PCWSTR(v.as_ptr()), None, REG_DWORD, Some(&data.to_le_bytes()));
+        let _ = RegCloseKey(hkey);
+    }
+}
+
+#[cfg(not(windows))]
+fn reg_write_dword(_subkey: &str, _value: &str, _data: u32) {}
+
+fn system_dark_mode() -> bool {
+    // AppsUseLightTheme == 0 means dark mode.
+    reg_read_dword(
+        r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+        "AppsUseLightTheme",
+    ) == Some(0)
 }
 
 /// Theme modes: 0 = follow system, 1 = light, 2 = dark.
@@ -259,20 +311,10 @@ fn resolve_dark(mode: i32) -> bool {
 
 #[cfg(windows)]
 fn read_saved_theme_mode() -> i32 {
-    let out = std::process::Command::new("reg")
-        .args(["query", r"HKCU\Software\MechrevoNext", "/v", "ThemeMode"])
-        .output();
-    let Ok(o) = out else { return 0 };
-    if !o.status.success() {
-        return 0;
-    }
-    let s = String::from_utf8_lossy(&o.stdout);
-    if s.contains("0x2") {
-        2
-    } else if s.contains("0x1") {
-        1
-    } else {
-        0
+    match reg_read_dword(r"Software\MechrevoNext", "ThemeMode") {
+        Some(1) => 1,
+        Some(2) => 2,
+        _ => 0,
     }
 }
 
@@ -281,20 +323,7 @@ fn read_saved_theme_mode() -> i32 { 0 }
 
 #[cfg(windows)]
 fn save_theme_mode(mode: i32) {
-    let val = mode.to_string();
-    let _ = std::process::Command::new("reg")
-        .args([
-            "add",
-            r"HKCU\Software\MechrevoNext",
-            "/v",
-            "ThemeMode",
-            "/t",
-            "REG_DWORD",
-            "/d",
-            &val,
-            "/f",
-        ])
-        .output();
+    reg_write_dword(r"Software\MechrevoNext", "ThemeMode", mode as u32);
 }
 
 #[cfg(not(windows))]
