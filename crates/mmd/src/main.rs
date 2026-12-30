@@ -78,7 +78,17 @@ mod proto {
     }
 
     pub fn is_write_cmd(cmd: &str) -> bool {
-        matches!(cmd, "set" | "fan_set" | "battery_set")
+        matches!(cmd, "set" | "fan_set" | "battery_set" | "kb_light_set")
+    }
+
+    pub fn parse_kb_backlight(req: &Value) -> Result<u8, String> {
+        let level = req
+            .get("level")
+            .and_then(|v| v.as_u64())
+            .ok_or_else(|| "missing integer 'level' (0..=2)".to_string())?;
+        let level = u8::try_from(level).map_err(|_| "level out of u8 range".to_string())?;
+        mm_core::kbbl::validate_kb_backlight(level)?;
+        Ok(level)
     }
 
     /// Validate a `set` command before touching firmware. Never defaults a
@@ -154,7 +164,13 @@ mod proto {
             assert!(parse_battery_set(&serde_json::json!({"enabled":false})).unwrap().is_none());
             assert!(parse_battery_set(&serde_json::json!({"enabled":true,"lower":10})).is_err());
             assert!(is_write_cmd("fan_set") && is_write_cmd("battery_set") && is_write_cmd("set"));
+            assert!(is_write_cmd("kb_light_set"));
             assert!(!is_write_cmd("state"));
+            assert!(parse_kb_backlight(&serde_json::json!({"level": 0})).is_ok());
+            assert!(parse_kb_backlight(&serde_json::json!({"level": 2})).is_ok());
+            assert!(parse_kb_backlight(&serde_json::json!({"level": 3})).is_err());
+            assert!(parse_kb_backlight(&serde_json::json!({"level": "1"})).is_err());
+            assert!(parse_kb_backlight(&serde_json::json!({})).is_err());
         }
     }
 }
@@ -187,6 +203,7 @@ mod svc {
     use mm_core::fan_curve::{
         curve_pwm_at, should_fallback_to_auto, FanControl, FAN_TICK_INTERVAL_SECS,
     };
+    use mm_core::kbbl::KbBacklight;
     use mm_core::pm2::{BatteryLimit, Inpoutx64, Pm2};
     use mm_core::state::SystemState;
     use mm_core::thermal::ThermalSensor;
@@ -210,6 +227,7 @@ mod svc {
         last_temp_at: Option<Instant>,
         battery_cache: Option<BatteryLimit>,
         last_battery_read: Instant,
+        kbbl: Option<KbBacklight>,
     }
 
     impl FanBatteryController {
@@ -241,6 +259,13 @@ mod svc {
                 last_temp_at: None,
                 battery_cache: None,
                 last_battery_read: Instant::now() - Duration::from_secs(10),
+                kbbl: match KbBacklight::open() {
+                    Ok(k) => Some(k),
+                    Err(e) => {
+                        log_error(&format!("kbbl H2RAM open failed: {e:#}"));
+                        None
+                    }
+                },
             }
         }
 
@@ -413,6 +438,12 @@ mod svc {
                     "battery_limit".into(),
                     serde_json::to_value(&self.battery_cache).unwrap_or(Value::Null),
                 );
+                let kb_level = self.kbbl.as_ref().and_then(|k| k.read_level().ok());
+                m.insert(
+                    "kb_backlight".into(),
+                    kb_level.map(|v| json!(v)).unwrap_or(Value::Null),
+                );
+                m.insert("kb_backlight_ok".into(), Value::Bool(self.kbbl.is_some()));
             }
         }
     }
@@ -633,6 +664,29 @@ mod svc {
                     Err(e) => return proto::error_value(e),
                 };
                 let result = ctrl.set_battery(parsed);
+                let mut v = snapshot_with_control(w, thermal, cpu, ctrl, batt, last_batt);
+                if let Value::Object(ref mut m) = v {
+                    m.insert("ok".into(), Value::Bool(result.is_ok()));
+                    if let Err(e) = result {
+                        m.insert("error".into(), Value::String(e));
+                    }
+                }
+                v
+            }
+            "kb_light_set" => {
+                if !trusted_writer {
+                    return proto::error_value(
+                        "kb_light_set denied: client process is not at Medium+ integrity level",
+                    );
+                }
+                let level = match proto::parse_kb_backlight(req) {
+                    Ok(l) => l,
+                    Err(e) => return proto::error_value(e),
+                };
+                let result = match ctrl.kbbl.as_mut() {
+                    Some(k) => k.set_level(level).map(|_| ()).map_err(|e| format!("{e:#}")),
+                    None => Err("kb_backlight H2RAM channel not available".to_string()),
+                };
                 let mut v = snapshot_with_control(w, thermal, cpu, ctrl, batt, last_batt);
                 if let Value::Object(ref mut m) = v {
                     m.insert("ok".into(), Value::Bool(result.is_ok()));

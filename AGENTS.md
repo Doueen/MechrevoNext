@@ -22,7 +22,7 @@ powershell -ExecutionPolicy Bypass -File scripts\uninstall.ps1  # 管理员
 ./target/release/mmui.exe [--minimized] [--dark|--light]
 ```
 
-RPC：`{"cmd":"state"}`、`{"cmd":"set","target":"perf_mode|win_lock|fn_lock|copilot_lock|turbo","value":0|1}`、`{"cmd":"fan_set","mode":"auto|quiet|balanced|performance|manual","pwm":40}`、`{"cmd":"fan_set","mode":"curve","points":[{"temp_c":40,"pwm":30}]}`、`{"cmd":"battery_set","enabled":true,"lower":80,"upper":95}`（`enabled:false` 关闭保护并恢复 `100/100` 阈值）、`{"cmd":"ping"}`。
+RPC：`{"cmd":"state"}`、`{"cmd":"set","target":"perf_mode|win_lock|fn_lock|copilot_lock|turbo","value":0|1}`、`{"cmd":"fan_set","mode":"auto|quiet|balanced|performance|manual","pwm":40}`、`{"cmd":"fan_set","mode":"curve","points":[{"temp_c":40,"pwm":30}]}`、`{"cmd":"battery_set","enabled":true,"lower":80,"upper":95}`（`enabled:false` 关闭保护并恢复 `100/100` 阈值）、`{"cmd":"kb_light_set","level":0|1|2}`、`{"cmd":"ping"}`。
 
 风扇手动 PWM 与软件曲线走 PMC2（`0x68/0x6C`，经 `\\.\inpoutx64`）由 `mmd` worker 执行：写命令要求客户端 Medium+ IL，温度失效/超温 ≥88°C/服务停止会自动 `D5 10` 恢复固件自动调速。电池限充是持久状态，停止服务不会清除，需要显式 `battery_set enabled=false` 关闭。详见 `docs/findings.md` 2026-12-30 末段。
 
@@ -39,7 +39,7 @@ RPC：`{"cmd":"state"}`、`{"cmd":"set","target":"perf_mode|win_lock|fn_lock|cop
 
 - [x] **风扇曲线（软件曲线）**：已落地 PM2 `D6` PWM + 静音/均衡/高性能/手动曲线与温度/退出自动恢复兜底；原生 XRAM 曲线表（`0x0F00+`）仍不写。
 - [x] **电池充电阈值**：已落地 PM2 `F1/F2/F3` 读写 + 回读校验 + 失败回滚（UI 预设关闭/60%/80%/90%）。
-- [ ] **键盘灯 / RGB**：本机 `RGBLightbarSupport=0`，原版走 `MyRgbKeyboard`（ITE8291 HID 或 EC 单区），通道未研究。
+- [x] **键盘背光（单色白光三档）**：已确认本机为 `Normal` 单色白光（无 ITE8291 HID），背光档位是 H2RAM `KBBL`（物理 `0xFEEC2333`）`0/1/2`（关/低亮/高亮，对应 EC PWM `0/0x7F/0xFF`），不是 `GKBT/SKBT`（后者是无操作超时秒数）。已实现 `kb_light_set` + UI「键盘背光」分段控件并实机验证亮灭。RGB 灯效不支持（本机 `RGBLightbarSupport=0`）。
 - [ ] **登录自启实机复核**：`HKCU\…\Run\MechrevoNext = "C:\Program Files\MechrevoNext\mmui.exe" --minimized` 已写入、`--minimized` 启动已验证；真实注销/重登未测。
 - [ ] **卸载 OEM 原版**：正式替换前停用/卸载 GCUBridge、GCUService、UWP 控制中心，避免争抢 EC。
 - [ ] **打包**：三件套安装/卸载脚本已就绪（合计 ~8.2 MB）；可补单文件安装器/签名。

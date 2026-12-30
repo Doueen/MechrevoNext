@@ -15,6 +15,7 @@ fn usage() {
     eprintln!("  probe     run environment + generic read-only WMAA probes (admin required)");
     eprintln!("  fan <auto|quiet|balanced|performance|manual [pwm%]|custom json_points>");
     eprintln!("  battery <off|<lower_pct> [upper_pct]>  get (no arg) or set charge limit via daemon RPC (default upper=min(95, lower+15))");
+    eprintln!("  kb-light [0|1|2]  get (no arg) or set keyboard backlight level via daemon RPC");
     eprintln!("  rpc '<json>'   send raw JSON to daemon RPC (e.g. '{{\"cmd\":\"state\"}}')");
     eprintln!("  wmicall <hex bytes...>  send raw 64-byte OemWMIfun probe (admin required, debug)");
 }
@@ -264,6 +265,37 @@ fn main() {
                 Err(e) => { eprintln!("{e}"); std::process::exit(1); }
             }
         }
+        "kb-light" => match args.get(1).map(String::as_str) {
+            None => match daemon_rpc(serde_json::json!({"cmd": "state"})) {
+                Ok(v) => {
+                    println!("kb_backlight     : {:?}", v.get("kb_backlight"));
+                    println!("kb_backlight_ok  : {:?}", v.get("kb_backlight_ok"));
+                }
+                Err(e) => {
+                    eprintln!("kb-light get failed: {e}");
+                    std::process::exit(1);
+                }
+            },
+            Some(s) => {
+                let level: u8 = s.parse().unwrap_or(255);
+                if level > 2 {
+                    eprintln!("usage: mmctl kb-light [0|1|2]");
+                    std::process::exit(2);
+                }
+                match daemon_rpc(serde_json::json!({"cmd": "kb_light_set", "level": level})) {
+                    Ok(v) => {
+                        println!("ok={} kb_backlight={:?} error={:?}", v["ok"], v["kb_backlight"], v["error"]);
+                        if v.get("ok").and_then(|x| x.as_bool()) != Some(true) {
+                            std::process::exit(1);
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("kb-light set failed: {e}");
+                        std::process::exit(1);
+                    }
+                }
+            }
+        },
         _ => {
             usage();
         }

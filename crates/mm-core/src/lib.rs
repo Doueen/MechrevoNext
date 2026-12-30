@@ -3,6 +3,7 @@
 
 pub mod battery;
 pub mod fan_curve;
+pub mod kbbl;
 pub mod pm2;
 pub mod sensors;
 pub mod state;

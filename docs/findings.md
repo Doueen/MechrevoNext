@@ -247,3 +247,28 @@ ITE IT5571 EC（EC 版本 1.7.0）。
 - 实机验证（真实鼠标点击「深色」/「浅色」，采样截图中心像素）：
   - 深色：标题栏 RGB `(22, 22, 25)` == 页面背景 RGB `(22, 22, 25)`；
   - 浅色：标题栏 RGB `(245, 245, 247)` == 页面背景 RGB `(245, 245, 247)`。
+
+## 2026-12-30 键盘背光逆向与落地（单色白光三档）
+
+### 硬件类型与误区澄清
+- 本机无 `VID_048D`（ITE8291/7001）HID 设备，内置键盘走 PS/2 `ACPI\KBC8042`；OEM 注册表 `ItemSupport` 为 `KeyboardSupport=1`、`KeyboardType=0`（`RGBKB_Type.Normal`）、`RGBLightbarSupport=0`。
+- OEM `SingleColorKeyboard.cs` 里写的 EC `0x078C`（bit1 关断、bit4 使能、bits[7:5] 亮度）依赖 `\\.\ACPIDriver`，本机既无该驱动，且 `0x62/0x66` 标准 16 位 `0x80` 读在本机 EC 固件也不支持，因此 `0x078C` 路径不适用本机。
+- `WMAA MFID=3 SFID=0x0B/0x0C`（`GKBT/SKBT`）读写的是 H2RAM `KBST`（偏移 `0x35`，`u16`，当前 `300` 秒），它是**键盘背光无操作自动熄灭超时秒数**，不是亮度档位（此前文档中的「键盘状态字」描述据此更正）。
+
+### 真实通道：H2RAM `KBBL`（物理 `0xFEEC2333`）
+- 从本地 BIOS 1.15 包 `isflash.bin`（偏移 `0x268E30` 起 `0x18000` 字节）提取出 IT5571 EC 固件（`02 00 70` 复位向量，`IT557x V1.09` 字符串）做 8051 反汇编：
+  - DSDT `EC0` 的 `ERAM`（SystemMemory `0xFEEC2300`，长 `0x100`）中 `KBBL` 位于偏移 `0x33`（对应 EC XRAM `0x0333`），H2RAM 只读映射实机值正常。
+  - EC 固件函数 `0x9F77`（由周期任务 `0xA2F2` 调用）读取 `KBBL` 并写入背光 PWM 寄存器 `XRAM[0x1802]`：
+    - `KBBL=0` → PWM `0x00`（关）
+    - `KBBL=1` → PWM `0x7F`（半亮 / 低亮）
+    - `KBBL=2` → PWM `0xFF`（全亮 / 高亮）
+  - 快捷键路径函数 `0xA56C` 执行 `KBBL = (KBBL + 1) % 3` 并调用 `0xD379` 发查询通知，对应 DSDT `_Q11`（按 `KBBL=0/1/2` 写 `WMI1.WMEN=0x20/0x21/0x22` 并 `Notify(WMI1, 0xA0)`）。因此用户按 Fn 背光快捷键后，`mmd` 每秒轮询 `KBBL` 会自动同步 UI 选中态。
+  - 写 H2RAM `+0x33` 不占 `0x62/0x66` ACPI EC 命令口，不与 Windows `ACPI.sys` 冲突，也不占用 PMC2（`0x68/0x6C`）通道。
+
+### 落地与实机验证
+- 新增 `mm-core/src/kbbl.rs`：通过 `\\.\inpoutx64` 的 `IOCTL_MAP_PHYS (0x9C40201C)` 映射 `0xFEEC2300` 页，写 `KBBL` 后回读校验（10×20ms），`Drop` 时解映射并关闭句柄。
+- `mmd` 新增 RPC `{"cmd":"kb_light_set","level":0|1|2}`（要求 Medium+ IL），`state` 返回 `kb_backlight` 与 `kb_backlight_ok`。`mmctl kb-light [0|1|2]` 可直接读写。
+- `mmui` 在「风扇与电池」卡片新增「键盘背光」分段控件（关闭 / 低亮 / 高亮），并压缩整体纵向间距使 1440p/150% DPI 下一屏完整显示含底部状态栏。
+- 实机验证：
+  - 独立提权脚本写 `1 → 2 → 0` 时用户确认**键盘背光实际亮起**并恢复熄灭，回读 `[1..] / [2..] / [0..]` 全部稳定。
+  - 部署到 `C:\Program Files\MechrevoNext\` 后通过 `mmctl kb-light 1/0` 经 `mmd` RPC 写入与回读一致，最终恢复 `0`（关闭）。

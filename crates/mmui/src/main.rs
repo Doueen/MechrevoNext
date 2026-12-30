@@ -277,6 +277,11 @@ fn apply_state(ui: &App, v: &Value) {
             );
         }
     }
+    let kb_ready = v.get("kb_backlight_ok").and_then(|x| x.as_bool()).unwrap_or(false);
+    ui.set_kb_light_ready(kb_ready);
+    if let Some(lvl) = v.get("kb_backlight").and_then(|x| x.as_u64()) {
+        ui.set_kb_backlight(lvl as i32);
+    }
 
     if ok {
         ui.set_status_err(false);
@@ -613,7 +618,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 while let Ok(cmd) = rx.try_recv() {
                     let is_write = matches!(
                         cmd.get("cmd").and_then(|c| c.as_str()),
-                        Some("set" | "fan_set" | "battery_set")
+                        Some("set" | "fan_set" | "battery_set" | "kb_light_set")
                     );
                     if is_write {
                         wrote_something = true;
@@ -670,11 +675,15 @@ fn main() -> Result<(), slint::PlatformError> {
         };
         let _ = tx_fan.send(req);
     });
-    let tx_batt = tx;
+    let tx_batt = tx.clone();
     ui.on_set_battery(move |enabled, lower, upper| {
         let _ = tx_batt.send(json!({
             "cmd": "battery_set", "enabled": enabled, "lower": lower, "upper": upper
         }));
+    });
+    let tx_kb = tx;
+    ui.on_set_kb_light(move |level| {
+        let _ = tx_kb.send(json!({"cmd": "kb_light_set", "level": level}));
     });
 
     if !minimized {
