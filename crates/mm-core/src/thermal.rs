@@ -10,37 +10,49 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::Rpc::{RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE};
 use windows::Win32::System::Variant::{VARIANT, VT_I4, VT_UI4};
 use windows::Win32::System::Wmi::{
-    IEnumWbemClassObject, IWbemClassObject, IWbemContext, IWbemLocator, WbemLocator,
+    IWbemClassObject, IWbemContext, IWbemLocator, IWbemServices, WbemLocator,
     WBEM_FLAG_FORWARD_ONLY, WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_INFINITE,
 };
 
-/// Return the hottest ACPI thermal zone temperature in Celsius, if readable.
-pub fn thermal_zone_celsius() -> Result<Option<f32>> {
-    unsafe {
-        let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
-        if hr.is_err() && hr.0 != 0x8001_0106u32 as i32 {
-            return Err(anyhow!("CoInitializeEx failed: {:#x}", hr.0));
+/// Reusable connection for ACPI thermal queries; holds `root\WMI` COM session
+/// open so 1 Hz polling does not reconnect on every sample.
+pub struct ThermalSensor {
+    services: IWbemServices,
+}
+
+impl ThermalSensor {
+    pub fn new() -> Result<Self> {
+        unsafe {
+            let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+            if hr.is_err() && hr.0 != 0x8001_0106u32 as i32 {
+                return Err(anyhow!("CoInitializeEx failed: {:#x}", hr.0));
+            }
+            let locator: IWbemLocator = CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER)
+                .context("CoCreateInstance(WbemLocator)")?;
+            let ns = BSTR::from("ROOT\\WMI");
+            let empty = BSTR::new();
+            let services = locator
+                .ConnectServer(&ns, &empty, &empty, &empty, 0, &empty, None::<&IWbemContext>)
+                .context("ConnectServer(ROOT\\WMI)")?;
+            CoSetProxyBlanket(
+                &services,
+                RPC_C_AUTHN_WINNT,
+                RPC_C_AUTHZ_NONE,
+                windows::core::PCWSTR::null(),
+                RPC_C_AUTHN_LEVEL_CALL,
+                RPC_C_IMP_LEVEL_IMPERSONATE,
+                None,
+                EOAC_NONE,
+            )?;
+            Ok(Self { services })
         }
-        let locator: IWbemLocator = CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER)
-            .context("CoCreateInstance(WbemLocator)")?;
-        let ns = BSTR::from("ROOT\\WMI");
-        let empty = BSTR::new();
-        let services = locator
-            .ConnectServer(&ns, &empty, &empty, &empty, 0, &empty, None::<&IWbemContext>)
-            .context("ConnectServer(ROOT\\WMI)")?;
-        CoSetProxyBlanket(
-            &services,
-            RPC_C_AUTHN_WINNT,
-            RPC_C_AUTHZ_NONE,
-            windows::core::PCWSTR::null(),
-            RPC_C_AUTHN_LEVEL_CALL,
-            RPC_C_IMP_LEVEL_IMPERSONATE,
-            None,
-            EOAC_NONE,
-        )?;
+    }
+
+    pub fn hottest_celsius(&self) -> Result<Option<f32>> {
+    unsafe {
         let q = BSTR::from("SELECT * FROM MSAcpi_ThermalZoneTemperature");
         let wql = BSTR::from("WQL");
-        let en: IEnumWbemClassObject = services
+        let en = self.services
             .ExecQuery(&wql, &q, WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None::<&IWbemContext>)
             .context("ExecQuery(MSAcpi_ThermalZoneTemperature)")?;
 
@@ -81,5 +93,6 @@ pub fn thermal_zone_celsius() -> Result<Option<f32>> {
             }
         }
         Ok(hottest)
+    }
     }
 }

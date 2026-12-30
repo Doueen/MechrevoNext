@@ -1,18 +1,18 @@
-//! mmctl: command line probe for the MECHREVO / Uniwill hardware interface.
-//!
-//! Read-only by design for now: it only issues OemWMIfun get-requests.
+//! mmctl: command line probe and control tool for the MECHREVO hardware interface.
 
 use mm_core::sensors;
 use mm_core::wmi::{self, OemWmi};
 
 fn usage() {
-    eprintln!("mmctl 0.1.0 (read-only probe)");
+    eprintln!("mmctl 0.1.0");
     eprintln!("usage: mmctl <command>");
     eprintln!("  env       user-mode environment (CPU/RAM/battery/display)");
     eprintln!("  fans      read fan RPM through root\\WMI OemWMIMethod.OemWMIfun (admin required)");
     eprintln!("  mode      read firmware performance mode (admin required)");
     eprintln!("  state     all WMAA read-only state (admin required)");
     eprintln!("  status    env + fans + mode");
+    eprintln!("  set-mode <1|2>  set firmware performance mode, verified by readback (admin required)");
+    eprintln!("  probe     run environment + generic read-only WMAA probes (admin required)");
 }
 
 fn print_env(cpu_ms: u64) {
@@ -121,9 +121,9 @@ fn main() {
                 .get(1)
                 .and_then(|s| s.parse::<u8>().ok())
                 .unwrap_or(0);
-            if mode == 0 {
+            if mode != 1 && mode != 2 {
                 eprintln!("usage: mmctl set-mode <1|2>");
-                return;
+                std::process::exit(2);
             }
             match OemWmi::connect() {
                 Ok(w) => {
@@ -131,15 +131,24 @@ fn main() {
                     println!("before: {before:#04x}");
                     match w.set_perf_mode(mode) {
                         Ok(()) => println!("set:    {mode:#04x} ok"),
-                        Err(e) => println!("set:    error {e:#}"),
+                        Err(e) => {
+                            println!("set:    error {e:#}");
+                            std::process::exit(1);
+                        }
                     }
                     std::thread::sleep(std::time::Duration::from_millis(500));
                     match w.perf_mode_code() {
                         Ok(v) => println!("after : {v:#04x}"),
-                        Err(e) => println!("after : error {e:#}"),
+                        Err(e) => {
+                            println!("after : error {e:#}");
+                            std::process::exit(1);
+                        }
                     }
                 }
-                Err(e) => println!("wmi    : error: {e:#}"),
+                Err(e) => {
+                    println!("wmi    : error: {e:#}");
+                    std::process::exit(1);
+                }
             }
         }
         "probe" => {

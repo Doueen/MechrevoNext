@@ -1,6 +1,6 @@
 //! `root\WMI` -> `OemWMIMethod.OemWMIfun` (ACPI-WMI "WMAA" mailbox).
 //!
-//! Verified on MECHREVO XINGYAO Series (board P916F-STX, BIOS 1.07):
+//! Verified on MECHREVO XINGYAO Series (board P916F-STX, BIOS 1.15):
 //!   class  : root\WMI  OemWMIMethod   (GUID ABBC0F5B-8EA1-11D1-A000-C90629100000)
 //!   methods: OemWMIfun   (WmiMethodId 1)
 //!            OemWMIfunEx (WmiMethodId 2)
@@ -14,7 +14,9 @@
 //!   u8Input[1] = sub function id  (SUFD)
 //!   u8Input[2] = argument
 //!   u8Input[3..64] = 0
-//! Response: u8Output[0] = status (0 = ok), u8Output[1..] = payload.
+//! Response: u8Output[0] = status (0 = ok) for reads, u8Output[1..] = payload.
+//! Some setters (notably SPFM) return an internal ECMD code in u8Output[0]
+//! instead of 0, so setters are verified by reading the value back.
 //!
 //! Requires an elevated (administrator) token: non-admin calls fail with
 //! WBEM_E_ACCESS_DENIED (0x80041003).
@@ -216,7 +218,8 @@ impl OemWmi {
 
             // ExecMethod
             let mut out_params: Option<IWbemClassObject> = None;
-            self.services
+        let exec_result = self
+            .services
                 .ExecMethod(
                     &self.instance_path,
                     &BSTR::from(WMI_METHOD),
@@ -226,10 +229,12 @@ impl OemWmi {
                     Some(&mut out_params),
                     None,
                 )
-                .with_context(|| format!("ExecMethod({WMI_METHOD})"))?;
+            .with_context(|| format!("ExecMethod({WMI_METHOD})"));
+        // `Put` copies the input SAFEARRAY; always release our VARIANT copy,
+        // including on the error path (`?` must not run before this drop).
+        drop(v_in);
+        exec_result?;
             let out_params = out_params.ok_or_else(|| anyhow!("ExecMethod returned no out params"))?;
-            // drop v_in now that Put() copied it (frees the SAFEARRAY)
-            drop(v_in);
 
             // u8Output
             let mut v_out = VARIANT::default();
@@ -264,13 +269,11 @@ impl OemWmi {
         req[1] = 1;
         req[2] = index;
         let r = self.call(&req)?;
+        if r.status != 0 {
+            bail!("fan{}: WMAA status={:#04x}", index + 1, r.status);
+        }
         if r.payload().len() < 2 {
-            bail!(
-                "fan{}: short reply (status={} len={})",
-                index + 1,
-                r.status,
-                r.output.len()
-            );
+            bail!("fan{}: short reply (len={})", index + 1, r.output.len());
         }
         Ok(u16::from_le_bytes([r.payload()[0], r.payload()[1]]))
     }
@@ -321,20 +324,42 @@ impl OemWmi {
 
     /// GWLS (0x03/0x01): Windows-key lock state.
     pub fn win_lock(&self) -> Result<u8> { self.byte1(0x03, 0x01, 0) }
-    /// SWLS (0x03/0x02): set Windows-key lock (0/1).
-    pub fn set_win_lock(&self, on: bool) -> Result<()> { self.byte1(0x03, 0x02, on as u8).map(|_| ()) }
+    fn set_and_verify(&self, mfid: u8, sfid: u8, arg: u8, check: impl FnOnce() -> Result<u8>) -> Result<()> {
+        let _ = self.cmd(mfid, sfid, arg)?;
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let got = check()?;
+        if got != arg {
+            bail!("{mfid:#04x}/{sfid:#04x} write did not stick (expected {arg}, readback {got})");
+        }
+        Ok(())
+    }
+
+    /// SWLS (0x03/0x02): set Windows-key lock (0/1), verified by GWLS readback.
+    pub fn set_win_lock(&self, on: bool) -> Result<()> {
+        let v = on as u8;
+        self.set_and_verify(0x03, 0x02, v, || self.win_lock())
+    }
     /// GFLS (0x03/0x03): Fn-key lock state.
     pub fn fn_lock(&self) -> Result<u8> { self.byte1(0x03, 0x03, 0) }
-    /// SFLS (0x03/0x04): set Fn-key lock (0/1).
-    pub fn set_fn_lock(&self, on: bool) -> Result<()> { self.byte1(0x03, 0x04, on as u8).map(|_| ()) }
+    /// SFLS (0x03/0x04): set Fn-key lock (0/1), verified by GFLS readback.
+    pub fn set_fn_lock(&self, on: bool) -> Result<()> {
+        let v = on as u8;
+        self.set_and_verify(0x03, 0x04, v, || self.fn_lock())
+    }
     /// GCLS (0x03/0x05): Copilot-key lock state.
     pub fn copilot_lock(&self) -> Result<u8> { self.byte1(0x03, 0x05, 0) }
-    /// SCLS (0x03/0x06): set Copilot-key lock (0/1).
-    pub fn set_copilot_lock(&self, on: bool) -> Result<()> { self.byte1(0x03, 0x06, on as u8).map(|_| ()) }
+    /// SCLS (0x03/0x06): set Copilot-key lock (0/1), verified by GCLS readback.
+    pub fn set_copilot_lock(&self, on: bool) -> Result<()> {
+        let v = on as u8;
+        self.set_and_verify(0x03, 0x06, v, || self.copilot_lock())
+    }
     /// GTPS (0x03/0x07): turbo state.
     pub fn turbo_state(&self) -> Result<u8> { self.byte1(0x03, 0x07, 0) }
-    /// STPS (0x03/0x08): set turbo state (0/1).
-    pub fn set_turbo_state(&self, on: bool) -> Result<()> { self.byte1(0x03, 0x08, on as u8).map(|_| ()) }
+    /// STPS (0x03/0x08): set turbo state (0/1), verified by GTPS readback.
+    pub fn set_turbo_state(&self, on: bool) -> Result<()> {
+        let v = on as u8;
+        self.set_and_verify(0x03, 0x08, v, || self.turbo_state())
+    }
     /// GPFM (0x03/0x09): firmware performance mode (FTVL).
     pub fn perf_mode_code(&self) -> Result<u8> { self.byte1(0x03, 0x09, 0) }
     /// SPFM (0x03/0x0A): set firmware performance mode.
@@ -342,6 +367,9 @@ impl OemWmi {
     /// command used (0x94 for profile 1, 0x95 for profile 2), so success is
     /// confirmed by reading the mode back.
     pub fn set_perf_mode(&self, mode: u8) -> Result<()> {
+        if mode != 1 && mode != 2 {
+            bail!("unsupported perf mode {mode} (only 1 or 2 are firmware-documented)");
+        }
         let _ = self.cmd(0x03, 0x0A, mode)?;
         std::thread::sleep(std::time::Duration::from_millis(300));
         let now = self.perf_mode_code()?;

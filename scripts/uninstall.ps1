@@ -25,7 +25,12 @@ if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
 }
 
 Write-Step 'stopping mmui ...'
-Get-Process mmui -ErrorAction SilentlyContinue | Stop-Process -Force
+$fullDest = [IO.Path]::GetFullPath($Dest)
+Get-CimInstance Win32_Process -Filter "Name='mmui.exe'" | ForEach-Object {
+    if ($_.ExecutablePath -and ([IO.Path]::GetFullPath($_.ExecutablePath) -like "$fullDest\*")) {
+        Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+    }
+}
 
 Write-Step 'removing service ...'
 $mmd = Join-Path $Dest 'mmd.exe'
@@ -41,7 +46,11 @@ Write-Step 'removing logon autostart entry ...'
 Remove-ItemProperty -Path $runKey -Name $runValue -ErrorAction SilentlyContinue
 
 Write-Step 'removing install directory ...'
-Get-Process mmd -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-CimInstance Win32_Process -Filter "Name='mmd.exe'" | ForEach-Object {
+    if ($_.ExecutablePath -and ([IO.Path]::GetFullPath($_.ExecutablePath) -like "$fullDest\*")) {
+        Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+    }
+}
 Start-Sleep -Milliseconds 500
 if (Test-Path -LiteralPath $Dest) {
     Remove-Item -LiteralPath $Dest -Recurse -Force -ErrorAction SilentlyContinue

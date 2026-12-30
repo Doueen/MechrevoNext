@@ -16,25 +16,64 @@ mod winfocus;
 const DAEMON: &str = "127.0.0.1:47321";
 
 fn rpc(req: Value) -> Value {
-    let attempt = || -> std::io::Result<Value> {
-        let mut s = TcpStream::connect(DAEMON)?;
-        s.set_read_timeout(Some(Duration::from_secs(4)))?;
-        s.set_write_timeout(Some(Duration::from_secs(4)))?;
-        s.write_all(format!("{req}\n").as_bytes())?;
-        let mut line = String::new();
-        BufReader::new(s).read_line(&mut line)?;
-        Ok(serde_json::from_str(&line).unwrap_or_else(
-            |_| json!({"ok": false, "error": "invalid reply from daemon"}),
-        ))
-    };
-    attempt().unwrap_or_else(|e| json!({"ok": false, "error": format!("daemon unreachable: {e}")}))
+    struct Client {
+        sock: Option<(TcpStream, BufReader<TcpStream>)>,
+    }
+    impl Client {
+        fn connect(&mut self) -> std::io::Result<()> {
+            let s = TcpStream::connect(DAEMON)?;
+            s.set_read_timeout(Some(Duration::from_secs(6)))?;
+            s.set_write_timeout(Some(Duration::from_secs(6)))?;
+            let r = BufReader::new(s.try_clone()?);
+            self.sock = Some((s, r));
+            Ok(())
+        }
+        fn send(&mut self, req: &Value) -> std::io::Result<Value> {
+            if self.sock.is_none() {
+                self.connect()?;
+            }
+            let mut last_err = None;
+            for _ in 0..2 {
+                let res = (|| {
+                    let (w, r) = self.sock.as_mut().unwrap();
+                    w.write_all(format!("{req}\n").as_bytes())?;
+                    w.flush()?;
+                    let mut line = String::new();
+                    let n = r.read_line(&mut line)?;
+                    if n == 0 {
+                        return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "closed"));
+                    }
+                    Ok(serde_json::from_str(&line).unwrap_or_else(
+                        |_| json!({"ok": false, "error": "invalid reply from daemon"}),
+                    ))
+                })();
+                match res {
+                    Ok(v) => return Ok(v),
+                    Err(e) => {
+                        last_err = Some(e);
+                        self.sock = None;
+                        self.connect()?;
+                    }
+                }
+            }
+            Err(last_err.unwrap_or_else(|| std::io::Error::other("rpc failed")))
+        }
+    }
+    thread_local! {
+        static CLIENT: std::cell::RefCell<Client> = const { std::cell::RefCell::new(Client { sock: None }) };
+    }
+    CLIENT.with(|c| {
+        c.borrow_mut()
+            .send(&req)
+            .unwrap_or_else(|e| json!({"ok": false, "error": format!("daemon unreachable: {e}")}))
+    })
 }
 
 fn thousands(v: u64) -> String {
     let s = v.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
@@ -43,7 +82,11 @@ fn thousands(v: u64) -> String {
 }
 
 fn apply_state(ui: &App, v: &Value) {
-    if v.get("ok").and_then(|x| x.as_bool()) != Some(true) {
+    let ok = v.get("ok").and_then(|x| x.as_bool()) == Some(true);
+    // A failed `set` from mmd may still include the post-write snapshot; apply
+    // hardware fields when present so switches roll back to real device state.
+    let has_snapshot = v.get("mem_total_mb").is_some() || v.get("perf_mode").is_some();
+    if !ok && !has_snapshot {
         ui.set_status_err(true);
         ui.set_status_text(
             format!("守护进程未响应：{}", v.get("error").and_then(|x| x.as_str()).unwrap_or("未知"))
@@ -51,19 +94,38 @@ fn apply_state(ui: &App, v: &Value) {
         );
         return;
     }
+    if !ok {
+        ui.set_status_err(true);
+        ui.set_status_text(
+            format!("设置未生效（已回读实际状态）：{}", v.get("error").and_then(|x| x.as_str()).unwrap_or("未知"))
+                .into(),
+        );
+    }
 
     let ac = v.get("ac_online").and_then(|x| x.as_bool()).unwrap_or(false);
     let pct = v.get("battery_pct").and_then(|x| x.as_u64()).unwrap_or(0);
     ui.set_ac_online(ac);
     ui.set_ac_text(format!("{pct}% · {}", if ac { "AC" } else { "电池" }).into());
+    ui.set_power_text(format!(
+        "{pct}% · {}",
+        if ac { "充电器已连接" } else { "正在使用电池" }
+    )
+    .into());
+    ui.set_battery_pct_text(format!("{pct}%").into());
 
     let wmi_ok = v.get("wmi_ver").map(|x| !x.is_null()).unwrap_or(false);
     ui.set_wmi_ok(wmi_ok);
-    ui.set_wmi_text(if wmi_ok { "固件接口在线" } else { "固件接口不可用" }.into());
+    ui.set_wmi_text(if wmi_ok { "固件接口正常" } else { "固件接口离线" }.into());
 
     if let Some(m) = v.get("perf_mode").and_then(|x| x.as_u64()) {
         ui.set_perf_mode(m as i32);
     }
+    let mode_desc = match v.get("perf_mode").and_then(|x| x.as_u64()) {
+        Some(1) => "标准模式 · 平衡性能、功耗与风扇噪音",
+        Some(2) => "高性能模式 · 提升功耗上限，风扇转速更高",
+        _ => "读取固件当前档位",
+    };
+    ui.set_mode_desc(mode_desc.into());
 
     let fans = v.get("fans").and_then(|x| x.as_array());
     let fan_text = |i: usize| -> String {
@@ -74,46 +136,67 @@ fn apply_state(ui: &App, v: &Value) {
     };
     ui.set_fan1_text(fan_text(0).into());
     ui.set_fan2_text(fan_text(1).into());
+    let fan_num = |i: usize| -> String {
+        fans.and_then(|a| a.get(i))
+            .and_then(|x| x.as_u64())
+            .map(thousands)
+            .unwrap_or_else(|| "—".into())
+    };
+    ui.set_fan1_num(fan_num(0).into());
+    ui.set_fan2_num(fan_num(1).into());
 
     ui.set_temp_text(
         match v.get("thermal_c").and_then(|x| x.as_f64()) {
-            Some(t) => format!("{t:.1} °C"),
-            None => "未知".into(),
+            Some(t) => format!("{t:.1}"),
+            None => "—".into(),
         }
         .into(),
     );
+    ui.set_temp_unit(if v.get("thermal_c").and_then(|x| x.as_f64()).is_some() { "°C" } else { "" }.into());
     ui.set_cpu_text(
         match v.get("cpu_pct").and_then(|x| x.as_f64()) {
-            Some(c) => format!("{c:.1} %"),
-            None => "未知".into(),
+            Some(c) => format!("{c:.1}"),
+            None => "—".into(),
         }
         .into(),
     );
+    ui.set_cpu_unit(if v.get("cpu_pct").and_then(|x| x.as_f64()).is_some() { "%" } else { "" }.into());
     ui.set_mem_text(
         match (
             v.get("mem_used_mb").and_then(|x| x.as_u64()),
-            v.get("mem_total_mb").and_then(|x| x.as_u64()),
             v.get("mem_load").and_then(|x| x.as_u64()),
         ) {
-            (Some(u), Some(t), Some(l)) if t > 0 => {
-                format!("{:.1} / {:.1} GB · {l}%", u as f64 / 1024.0, t as f64 / 1024.0)
+            (Some(u), Some(l)) => {
+                ui.set_mem_sub(format!("已用 {:.1} GB / 共 {:.1} GB", u as f64 / 1024.0,
+                    v.get("mem_total_mb").and_then(|x| x.as_u64()).unwrap_or(0) as f64 / 1024.0).into());
+                format!("{l}")
             }
-            _ => "未知".into(),
+            _ => {
+                ui.set_mem_sub("未读取".into());
+                "—".into()
+            }
         }
         .into(),
     );
+    ui.set_mem_unit(if v.get("mem_load").and_then(|x| x.as_u64()).is_some() { "%" } else { "" }.into());
     ui.set_disp_text(
         match (
             v.get("display").and_then(|d| d.get("w")).and_then(|x| x.as_u64()),
-            v.get("display").and_then(|d| d.get("h")).and_then(|x| x.as_u64()),
             v.get("display").and_then(|d| d.get("hz")).and_then(|x| x.as_u64()),
         ) {
-            (Some(w), Some(h), Some(hz)) if w > 0 => format!("{w}×{h} @ {hz} Hz"),
-            _ => "未知".into(),
+            (Some(w), Some(hz)) if w > 0 => {
+                let h = v.get("display").and_then(|d| d.get("h")).and_then(|x| x.as_u64()).unwrap_or(0);
+                ui.set_disp_sub(format!("{w} × {h} 像素").into());
+                format!("{hz}")
+            }
+            _ => {
+                ui.set_disp_sub("未读取".into());
+                "—".into()
+            }
         }
         .into(),
     );
-    ui.set_power_text(format!("{pct}% {}", if ac { "充电器已接" } else { "电池供电" }).into());
+    ui.set_disp_unit(if v.get("display").and_then(|d| d.get("w")).and_then(|x| x.as_u64()).unwrap_or(0) > 0 { "Hz" } else { "" }.into());
     ui.set_ver_text(
         match v.get("wmi_ver").and_then(|x| x.as_u64()) {
             Some(w) => format!("0x{w:08x}"),
@@ -137,24 +220,20 @@ fn apply_state(ui: &App, v: &Value) {
     }
     ui.set_locks_ready(b("win_lock").is_some());
 
-    ui.set_status_err(false);
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() + 8 * 3600)
-        .unwrap_or(0);
-    let hh = (now / 3600) % 24;
-    let mm = (now / 60) % 60;
-    let ss = now % 60;
-    ui.set_status_text(format!("已连接 · 守护进程 127.0.0.1:47321 · {hh:02}:{mm:02}:{ss:02}").into());
+    if ok {
+        ui.set_status_err(false);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() + 8 * 3600)
+            .unwrap_or(0);
+        let hh = (now / 3600) % 24;
+        let mm = (now / 60) % 60;
+        let ss = now % 60;
+        ui.set_status_text(format!("已连接 · 守护进程 127.0.0.1:47321 · {hh:02}:{mm:02}:{ss:02}").into());
+    }
 }
 
-fn windows_dark_mode(args: &[String]) -> bool {
-    if args.iter().any(|a| a == "--dark") {
-        return true;
-    }
-    if args.iter().any(|a| a == "--light") {
-        return false;
-    }
+fn system_dark_mode() -> bool {
     let out = std::process::Command::new("reg")
         .args([
             "query",
@@ -169,6 +248,58 @@ fn windows_dark_mode(args: &[String]) -> bool {
     }
 }
 
+/// Theme modes: 0 = follow system, 1 = light, 2 = dark.
+fn resolve_dark(mode: i32) -> bool {
+    match mode {
+        1 => false,
+        2 => true,
+        _ => system_dark_mode(),
+    }
+}
+
+#[cfg(windows)]
+fn read_saved_theme_mode() -> i32 {
+    let out = std::process::Command::new("reg")
+        .args(["query", r"HKCU\Software\MechrevoNext", "/v", "ThemeMode"])
+        .output();
+    let Ok(o) = out else { return 0 };
+    if !o.status.success() {
+        return 0;
+    }
+    let s = String::from_utf8_lossy(&o.stdout);
+    if s.contains("0x2") {
+        2
+    } else if s.contains("0x1") {
+        1
+    } else {
+        0
+    }
+}
+
+#[cfg(not(windows))]
+fn read_saved_theme_mode() -> i32 { 0 }
+
+#[cfg(windows)]
+fn save_theme_mode(mode: i32) {
+    let val = mode.to_string();
+    let _ = std::process::Command::new("reg")
+        .args([
+            "add",
+            r"HKCU\Software\MechrevoNext",
+            "/v",
+            "ThemeMode",
+            "/t",
+            "REG_DWORD",
+            "/d",
+            &val,
+            "/f",
+        ])
+        .output();
+}
+
+#[cfg(not(windows))]
+fn save_theme_mode(_mode: i32) {}
+
 fn hex(s: &str) -> slint::Color {
     let v = u32::from_str_radix(s.trim_start_matches('#'), 16).unwrap_or(0);
     slint::Color::from_rgb_u8(((v >> 16) & 0xFF) as u8, ((v >> 8) & 0xFF) as u8, (v & 0xFF) as u8)
@@ -177,23 +308,51 @@ fn hex(s: &str) -> slint::Color {
 fn apply_theme(ui: &App, dark: bool) {
     let t = ui.global::<Tokens>();
     if dark {
-        t.set_bg(hex("#1a1a1e"));
-        t.set_card(hex("#232327"));
-        t.set_line(hex("#333339"));
-        t.set_line2(hex("#2c2c32"));
-        t.set_fg(hex("#ededf1"));
-        t.set_fg2(hex("#b9b9c1"));
-        t.set_muted(hex("#9c9ca6"));
-        t.set_faint(hex("#90909a"));
-        t.set_accent(hex("#a5b4fc"));
-        t.set_accent_fg(hex("#14142a"));
-        t.set_pill(hex("#2d2d33"));
-        t.set_seg_track(hex("#26262b"));
-        t.set_seg_thumb(hex("#3a3a42"));
-        t.set_seg_edge(hex("#4a4a54"));
-        t.set_green(hex("#6fd99b"));
-        t.set_red(hex("#f28b82"));
-        t.set_knob(hex("#e6e6ee"));
+        t.set_bg(hex("#161619"));
+        t.set_card(hex("#202024"));
+        t.set_card2(hex("#28282d"));
+        t.set_line(hex("#303037"));
+        t.set_line2(hex("#2a2a31"));
+        t.set_fg(hex("#f2f2f7"));
+        t.set_fg2(hex("#c7c7d0"));
+        t.set_muted(hex("#a0a0ac"));
+        t.set_faint(hex("#787885"));
+        t.set_accent(hex("#7c6cff"));
+        t.set_accent_soft(hex("#2d2a4a"));
+        t.set_accent_fg(hex("#ffffff"));
+        t.set_pill(hex("#2d2d34"));
+        t.set_pill_hover(hex("#36363f"));
+        t.set_seg_track(hex("#2a2a31"));
+        t.set_seg_thumb(hex("#4a4a56"));
+        t.set_seg_edge(hex("#5a5a68"));
+        t.set_green(hex("#5fd38d"));
+        t.set_green_bg(hex("#1d3527"));
+        t.set_red(hex("#ff8a80"));
+        t.set_red_bg(hex("#3d2426"));
+        t.set_knob(hex("#ffffff"));
+    } else {
+        t.set_bg(hex("#f5f5f7"));
+        t.set_card(hex("#ffffff"));
+        t.set_card2(hex("#f8f8fb"));
+        t.set_line(hex("#e5e5ea"));
+        t.set_line2(hex("#efeff4"));
+        t.set_fg(hex("#1d1d1f"));
+        t.set_fg2(hex("#424248"));
+        t.set_muted(hex("#6e6e78"));
+        t.set_faint(hex("#9898a4"));
+        t.set_accent(hex("#5b4bf0"));
+        t.set_accent_soft(hex("#eeedfd"));
+        t.set_accent_fg(hex("#ffffff"));
+        t.set_pill(hex("#f0f0f4"));
+        t.set_pill_hover(hex("#e8e8ef"));
+        t.set_seg_track(hex("#ececf1"));
+        t.set_seg_thumb(hex("#ffffff"));
+        t.set_seg_edge(hex("#dcdce4"));
+        t.set_green(hex("#15803d"));
+        t.set_green_bg(hex("#e4f5ea"));
+        t.set_red(hex("#c62828"));
+        t.set_red_bg(hex("#fdeaea"));
+        t.set_knob(hex("#ffffff"));
     }
 }
 
@@ -201,45 +360,136 @@ fn main() -> Result<(), slint::PlatformError> {
     let args: Vec<String> = std::env::args().collect();
     let minimized = args.iter().any(|a| a == "--minimized");
 
+    #[cfg(windows)]
+    let _instance_guard = match winfocus::acquire_single_instance() {
+        Some(g) => g,
+        None => {
+            if !minimized {
+                winfocus::focus_existing_instance();
+            }
+            return Ok(());
+        }
+    };
+
     let ui = App::new()?;
-    apply_theme(&ui, windows_dark_mode(&args));
+    // Startup priority: --dark/--light flags (session-only override, not persisted)
+    // > saved ThemeMode registry preference > follow system (0).
+    let cli_override = if args.iter().any(|a| a == "--dark") {
+        Some(2)
+    } else if args.iter().any(|a| a == "--light") {
+        Some(1)
+    } else {
+        None
+    };
+    let initial_mode = cli_override.unwrap_or_else(read_saved_theme_mode);
+    let cli_override = cli_override.is_some();
+    ui.set_theme_mode(initial_mode);
+    apply_theme(&ui, resolve_dark(initial_mode));
+
+    let cli_override = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(cli_override));
+    // Persist theme preference and re-apply immediately (shared by header
+    // segmented control and tray menu items).
+    let apply_user_theme = {
+        let weak = ui.as_weak();
+        let cli_flag = cli_override.clone();
+        move |mode: i32| {
+            cli_flag.store(false, std::sync::atomic::Ordering::Relaxed);
+            if let Some(ui) = weak.upgrade() {
+                ui.set_theme_mode(mode);
+                apply_theme(&ui, resolve_dark(mode));
+            }
+            save_theme_mode(mode);
+        }
+    };
+    ui.on_set_theme(apply_user_theme.clone());
+
+    let window_active = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(!minimized));
 
     // Closing the window hides it (the app keeps living in the tray); only
     // "退出" in the tray menu actually quits.
-    ui.window().on_close_requested(|| slint::CloseRequestResponse::HideWindow);
+    let active_on_close = window_active.clone();
+    ui.window().on_close_requested(move || {
+        active_on_close.store(false, std::sync::atomic::Ordering::Relaxed);
+        slint::CloseRequestResponse::HideWindow
+    });
 
     let tray = Tray::new()?;
     {
         let weak = ui.as_weak();
+        let active_on_tray = window_active.clone();
         tray.on_open_window(move || {
             if let Some(ui) = weak.upgrade() {
                 let _ = ui.show();
+                active_on_tray.store(true, std::sync::atomic::Ordering::Relaxed);
                 #[cfg(windows)]
-                winfocus::focus_main_window();
+                winfocus::focus_own_window();
             }
         });
     }
     tray.on_quit_app(|| {
         let _ = slint::quit_event_loop();
     });
+    tray.on_set_theme(apply_user_theme);
     tray.show()?;
+
+    // Follow-system live watcher: only active in mode 0 (and not pinned by CLI flag).
+    {
+        let weak = ui.as_weak();
+        let cli_flag = cli_override.clone();
+        std::thread::spawn(move || {
+            let mut last_sys = system_dark_mode();
+            loop {
+                std::thread::sleep(Duration::from_millis(1200));
+                let cur_sys = system_dark_mode();
+                if cur_sys != last_sys {
+                    last_sys = cur_sys;
+                    if !cli_flag.load(std::sync::atomic::Ordering::Relaxed) {
+                        let weak2 = weak.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = weak2.upgrade() {
+                                if ui.get_theme_mode() == 0 {
+                                    apply_theme(&ui, cur_sys);
+                                }
+                            }
+                        });
+                    }
+                }
+            }
+        });
+    }
 
     let (tx, rx) = mpsc::channel::<Value>();
     {
         let weak = ui.as_weak();
+        let active_bg = window_active.clone();
         std::thread::spawn(move || {
             let mut next_poll = Instant::now();
             loop {
-                let mut fetched: Option<Value> = None;
+                let mut wrote_something = false;
+                let mut want_refresh = false;
                 while let Ok(cmd) = rx.try_recv() {
-                    fetched = Some(rpc(cmd));
-                    next_poll = Instant::now() + Duration::from_millis(400);
+                    if cmd.get("cmd").and_then(|c| c.as_str()) == Some("set") {
+                        wrote_something = true;
+                        let resp = rpc(cmd);
+                        let weak2 = weak.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = weak2.upgrade() {
+                                apply_state(&ui, &resp);
+                            }
+                        });
+                        next_poll = Instant::now() + Duration::from_millis(800);
+                    } else {
+                        want_refresh = true;
+                    }
                 }
-                if fetched.is_none() && Instant::now() >= next_poll {
-                    fetched = Some(rpc(json!({"cmd": "state"})));
-                    next_poll = Instant::now() + Duration::from_secs(1);
-                }
-                if let Some(resp) = fetched {
+                let interval = if active_bg.load(std::sync::atomic::Ordering::Relaxed) {
+                    Duration::from_millis(1100)
+                } else {
+                    Duration::from_millis(5000)
+                };
+                if !wrote_something && (want_refresh || Instant::now() >= next_poll) {
+                    let resp = rpc(json!({"cmd": "state"}));
+                    next_poll = Instant::now() + interval;
                     let weak2 = weak.clone();
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(ui) = weak2.upgrade() {
@@ -271,4 +521,31 @@ fn main() -> Result<(), slint::PlatformError> {
     // run_event_loop (not run_event_loop_until_quit) is enough: the visible
     // tray icon keeps the loop alive while the window is hidden.
     slint::run_event_loop()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::thousands;
+
+    #[test]
+    fn thousands_formats() {
+        assert_eq!(thousands(0), "0");
+        assert_eq!(thousands(4219), "4,219");
+        assert_eq!(thousands(1234567), "1,234,567");
+    }
+
+    #[test]
+    fn fan_text_handles_null_slot_without_shifting() {
+        let v = serde_json::json!({"fans": [null, 4000]});
+        let fans = v.get("fans").and_then(|x| x.as_array());
+        let fan_text = |i: usize| -> String {
+            fans.and_then(|a| a.get(i))
+                .and_then(|x| x.as_u64())
+                .map(|r| format!("{} RPM", thousands(r)))
+                .unwrap_or_else(|| "未知".into())
+        };
+        assert_eq!(fan_text(0), "未知");
+        assert_eq!(fan_text(1), "4,000 RPM");
+        assert_eq!(fan_text(2), "未知");
+    }
 }

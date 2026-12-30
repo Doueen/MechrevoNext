@@ -1,108 +1,245 @@
-// Mechrevo Next — Quiet Surface dashboard (Slint).
-// Light token values by default; main.rs overrides them for dark mode.
+// Mechrevo Next — layout guided by Apple HIG (hierarchy, alignment, rhythm,
+// related items grouped) and Quiet Surface tokens (one neutral surface,
+// hairlines, one accent color, paired status colors).
 
 export global Tokens {
-    in-out property <color> bg: #f4f4f6;
+    in-out property <color> bg: #f5f5f7;
     in-out property <color> card: #ffffff;
-    in-out property <color> line: #e3e3e8;
-    in-out property <color> line2: #ececf0;
-    in-out property <color> fg: #1c1c21;
-    in-out property <color> fg2: #4b4b53;
-    in-out property <color> muted: #85858d;
-    in-out property <color> faint: #b9b9c2;
-    in-out property <color> accent: #4f46e5;
+    in-out property <color> card2: #f8f8fb;
+    in-out property <color> line: #e5e5ea;
+    in-out property <color> line2: #efeff4;
+    in-out property <color> fg: #1d1d1f;
+    in-out property <color> fg2: #424248;
+    in-out property <color> muted: #6e6e78;
+    in-out property <color> faint: #9898a4;
+    in-out property <color> accent: #5b4bf0;
+    in-out property <color> accent_soft: #eeedfd;
     in-out property <color> accent_fg: #ffffff;
-    in-out property <color> pill: #f1f1f4;
-    in-out property <color> seg_track: #e6e6eb;
+    in-out property <color> pill: #f0f0f4;
+    in-out property <color> pill_hover: #e8e8ef;
+    in-out property <color> seg_track: #ececf1;
     in-out property <color> seg_thumb: #ffffff;
-    in-out property <color> seg_edge: #d8d8df;
-    in-out property <color> green: #189a58;
-    in-out property <color> red: #d64545;
+    in-out property <color> seg_edge: #dcdce4;
+    in-out property <color> green: #15803d;
+    in-out property <color> green_bg: #e4f5ea;
+    in-out property <color> red: #c62828;
+    in-out property <color> red_bg: #fdeaea;
     in-out property <color> knob: #ffffff;
 }
 
-component StatRow inherits Rectangle {
-    in property <string> label;
-    in property <string> value;
-    in property <bool> show_line: true;
-    height: 44px;
-    background: transparent;
-
+component StatusPill inherits Rectangle {
+    in property <string> text;
+    in property <bool> ok: true;
+    property <color> fg_c: root.ok ? Tokens.green : Tokens.red;
+    height: 24px;
+    width: 132px;
+    border-radius: 12px;
+    background: root.ok ? Tokens.green_bg : Tokens.red_bg;
     HorizontalLayout {
-        padding-left: 14px;
-        padding-right: 14px;
-        alignment: space-between;
-        Text {
-            text: root.label;
-            font-size: 13px;
-            color: Tokens.fg;
-            vertical-alignment: center;
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 6px;
+        alignment: center;
+        Rectangle {
+            width: 6px;
+            height: 6px;
+            y: (parent.height - 6px) / 2;
+            border-radius: 3px;
+            background: root.fg_c;
         }
-        Text {
-            text: root.value;
-            font-size: 12.5px;
-            color: Tokens.fg2;
+        lbl := Text {
+            text: root.text;
+            font-size: 12px;
+            font-weight: 500;
+            color: root.fg_c;
             vertical-alignment: center;
-            horizontal-alignment: right;
         }
     }
-    if root.show_line : Rectangle {
-        y: parent.height - 1px;
-        height: 1px;
-        background: Tokens.line2;
+}
+
+component SectionHeader inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> hint;
+    height: 22px;
+    spacing: 10px;
+    padding-left: 4px;
+    padding-right: 4px;
+    Text {
+        text: root.title;
+        font-size: 12px;
+        font-weight: 600;
+        color: Tokens.muted;
+        vertical-alignment: center;
+    }
+    Rectangle {
+        horizontal-stretch: 1;
+        background: transparent;
+    }
+    Text {
+        text: root.hint;
+        font-size: 11.5px;
+        color: Tokens.faint;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+}
+
+component MetricCell inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    in property <string> unit;
+    in property <string> sub;
+    height: 108px;
+    horizontal-stretch: 1;
+    background: transparent;
+    VerticalLayout {
+        alignment: center;
+        padding-left: 18px;
+        padding-right: 16px;
+        spacing: 2px;
+        Text {
+            text: root.label;
+            font-size: 12px;
+            font-weight: 500;
+            color: Tokens.muted;
+        }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 5px;
+            padding-top: 2px;
+            padding-bottom: 2px;
+            Text {
+                text: root.value;
+                font-size: 26px;
+                font-weight: 600;
+                color: Tokens.fg;
+                vertical-alignment: center;
+            }
+            Text {
+                text: root.unit;
+                font-size: 13px;
+                font-weight: 500;
+                color: Tokens.muted;
+                vertical-alignment: bottom;
+            }
+        }
+        Text {
+            text: root.sub;
+            font-size: 11.5px;
+            color: Tokens.faint;
+        }
     }
 }
 
 component SwitchRow inherits Rectangle {
     in property <string> label;
-    in property <string> why;
+    in property <string> hint;
     in property <bool> checked: false;
     in property <bool> ready: true;
-    in property <bool> busy: false;
+    in property <bool> show_divider: true;
     callback toggled();
-    height: 56px;
-    background: transparent;
+    height: root.hint != "" ? 54px : 48px;
+    background: touch.has-hover ? Tokens.pill : transparent;
+    border-radius: 0px;
 
     HorizontalLayout {
-        padding-left: 14px;
-        padding-right: 14px;
-        alignment: space-between;
+        padding-left: 18px;
+        padding-right: 18px;
+        spacing: 12px;
         VerticalLayout {
             alignment: center;
             spacing: 1px;
-            Text { text: root.label; font-size: 13px; color: Tokens.fg; }
-            Text { text: root.why; font-size: 11.5px; color: Tokens.muted; }
+            Text {
+                text: root.label;
+                font-size: 13px;
+                font-weight: 500;
+                color: Tokens.fg;
+            }
+            if root.hint != "" : Text {
+                text: root.hint;
+                font-size: 11px;
+                color: Tokens.muted;
+            }
         }
+        Rectangle { width: 1px; }
         Rectangle {
-            width: 36px;
-            height: 20px;
-            border-radius: 10px;
-            background: root.checked ? Tokens.accent : Tokens.pill;
+            width: 38px;
+            height: 22px;
+            y: (parent.height - 22px) / 2;
+            border-radius: 11px;
+            background: root.checked ? Tokens.accent : Tokens.seg_track;
             animate background { duration: 200ms; easing: ease-in-out; }
             Rectangle {
                 x: root.checked ? 18px : 2px;
                 y: 2px;
-                width: 16px;
-                height: 16px;
-                border-radius: 8px;
-                background: root.checked ? Tokens.accent_fg : Tokens.knob;
+                width: 18px;
+                height: 18px;
+                border-radius: 9px;
+                background: Tokens.knob;
                 drop-shadow-blur: 2px;
                 drop-shadow-offset-y: 1px;
-                drop-shadow-color: #00000040;
-                animate x { duration: 220ms; easing: ease-in-out; }
+                drop-shadow-color: #00000030;
+                animate x { duration: 200ms; easing: ease-in-out; }
+            }
+        }
+    }
+
+    touch := TouchArea {
+        clicked => {
+            if (root.ready) { root.toggled(); }
+        }
+    }
+    if root.show_divider : Rectangle {
+        x: 18px;
+        y: parent.height - 1px;
+        width: parent.width - 36px;
+        height: 1px;
+        background: Tokens.line2;
+    }
+}
+
+// Compact 3-way theme switcher in the header (0 = system, 1 = light, 2 = dark).
+component ThemeSwitcher inherits Rectangle {
+    in property <int> mode: 0;
+    callback selected(int);
+    width: 186px;
+    height: 28px;
+    border-radius: 8px;
+    background: Tokens.seg_track;
+    Rectangle {
+        x: 2px + root.mode * 61px;
+        y: 2px;
+        width: 60px;
+        height: 24px;
+        border-radius: 6px;
+        background: Tokens.card;
+        border-width: 1px;
+        border-color: Tokens.seg_edge;
+        animate x { duration: 180ms; easing: ease-in-out; }
+    }
+    HorizontalLayout {
+        spacing: 1px;
+        padding-left: 2px;
+        padding-right: 2px;
+        for label[i] in ["跟随", "浅色", "深色"] : Rectangle {
+            width: 60px;
+            background: transparent;
+            Text {
+                text: label;
+                font-size: 11.5px;
+                font-weight: root.mode == i ? 600 : 400;
+                color: root.mode == i ? Tokens.fg : Tokens.muted;
+                horizontal-alignment: center;
+                vertical-alignment: center;
             }
             TouchArea {
-                clicked => {
-                    if (root.ready && !root.busy) {
-                        root.toggled();
-                    }
-                }
+                mouse-cursor: default;
+                clicked => { root.selected(i); }
             }
         }
     }
 }
 
-// Notification-area icon. Must be the root of its own exported component.
 export component Tray inherits SystemTrayIcon {
     icon: @image-url("tray.png");
     tooltip: "Mechrevo Next";
@@ -110,6 +247,7 @@ export component Tray inherits SystemTrayIcon {
 
     callback open_window();
     callback quit_app();
+    callback set_theme(int);
 
     clicked => { root.open_window(); }
 
@@ -117,6 +255,22 @@ export component Tray inherits SystemTrayIcon {
         MenuItem {
             title: "打开控制中心";
             activated => { root.open_window(); }
+        }
+        MenuSeparator { }
+        Menu {
+            title: "主题";
+            MenuItem {
+                title: "跟随系统";
+                activated => { root.set_theme(0); }
+            }
+            MenuItem {
+                title: "浅色";
+                activated => { root.set_theme(1); }
+            }
+            MenuItem {
+                title: "深色";
+                activated => { root.set_theme(2); }
+            }
         }
         MenuSeparator { }
         MenuItem {
@@ -128,8 +282,8 @@ export component Tray inherits SystemTrayIcon {
 
 export component App inherits Window {
     title: "Mechrevo Next";
-    width: 1000px;
-    height: 720px;
+    width: 880px;
+    height: 790px;
     background: Tokens.bg;
 
     in-out property <bool> ac_online: true;
@@ -137,13 +291,23 @@ export component App inherits Window {
     in-out property <string> ac_text: "—";
     in-out property <string> wmi_text: "—";
     in-out property <int> perf_mode: 1;
+    in-out property <string> mode_desc: "读取固件当前档位";
+    in-out property <string> fan1_num: "—";
+    in-out property <string> fan2_num: "—";
     in-out property <string> fan1_text: "—";
     in-out property <string> fan2_text: "—";
     in-out property <string> temp_text: "—";
+    in-out property <string> temp_unit: "°C";
     in-out property <string> cpu_text: "—";
+    in-out property <string> cpu_unit: "%";
     in-out property <string> mem_text: "—";
+    in-out property <string> mem_unit: "%";
+    in-out property <string> mem_sub: "";
     in-out property <string> disp_text: "—";
+    in-out property <string> disp_unit: "Hz";
+    in-out property <string> disp_sub: "";
     in-out property <string> power_text: "—";
+    in-out property <string> battery_pct_text: "—";
     in-out property <string> ver_text: "—";
     in-out property <bool> win_lock: false;
     in-out property <bool> fn_lock: false;
@@ -152,165 +316,151 @@ export component App inherits Window {
     in-out property <bool> locks_ready: false;
     in-out property <string> status_text: "正在连接守护进程…";
     in-out property <bool> status_err: false;
+    in-out property <int> theme_mode: 0;
 
     callback set_mode(int);
+    callback set_theme(int);
     callback toggle(string, int);
     callback refresh();
 
-    Timer {
-        interval: 1000ms;
-        running: true;
-        triggered => { root.refresh(); }
-    }
-
     VerticalLayout {
-        padding-left: 14px;
-        padding-right: 14px;
-        padding-top: 0px;
-        padding-bottom: 0px;
+        padding-left: 28px;
+        padding-right: 28px;
+        padding-top: 20px;
+        padding-bottom: 16px;
         spacing: 0px;
 
-        // ---------------- header ----------------
-        Rectangle {
-            height: 46px;
-            background: transparent;
+        HorizontalLayout {
+            height: 40px;
+            alignment: space-between;
             HorizontalLayout {
-                alignment: space-between;
-                HorizontalLayout {
-                    spacing: 8px;
-                    alignment: start;
-                    Rectangle {
-                        width: 22px;
-                        height: 22px;
-                        border-radius: 6px;
-                        background: Tokens.accent;
-                        Text {
-                            text: "M";
-                            color: Tokens.accent_fg;
-                            font-size: 11px;
-                            font-weight: 700;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
+                alignment: start;
+                spacing: 10px;
+                Rectangle {
+                    width: 28px;
+                    height: 28px;
+                    border-radius: 7px;
+                    background: Tokens.accent;
+                    y: 6px;
+                    Text {
+                        text: "M";
+                        color: Tokens.accent_fg;
+                        font-size: 13px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
                     }
-                    Text { text: "MECHREVO"; font-size: 13.5px; font-weight: 600; color: Tokens.fg; vertical-alignment: center; }
-                    Text { text: "Next"; font-size: 11.5px; color: Tokens.muted; vertical-alignment: center; }
                 }
-                HorizontalLayout {
-                    spacing: 8px;
-                    alignment: end;
-                    // AC pill
-                    Rectangle {
-                        height: 20px;
-                        border-radius: 999px;
-                        background: Tokens.pill;
-                        HorizontalLayout {
-                            padding-left: 9px;
-                            padding-right: 9px;
-                            spacing: 5px;
-                            Rectangle {
-                                width: 6px; height: 6px; border-radius: 3px;
-                                background: root.ac_online ? Tokens.green : Tokens.red;
-                            }
-                            Text { text: root.ac_text; font-size: 11px; color: Tokens.fg2; vertical-alignment: center; }
-                        }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 0px;
+                    Text {
+                        text: "MECHREVO Next";
+                        font-size: 15px;
+                        font-weight: 700;
+                        color: Tokens.fg;
                     }
-                    // WMI pill
-                    Rectangle {
-                        height: 20px;
-                        border-radius: 999px;
-                        background: Tokens.pill;
-                        HorizontalLayout {
-                            padding-left: 9px;
-                            padding-right: 9px;
-                            spacing: 5px;
-                            Rectangle {
-                                width: 6px; height: 6px; border-radius: 3px;
-                                background: root.wmi_ok ? Tokens.green : Tokens.red;
-                            }
-                            Text { text: root.wmi_text; font-size: 11px; color: Tokens.fg2; vertical-alignment: center; }
-                        }
+                    Text {
+                        text: "硬件控制中心";
+                        font-size: 11px;
+                        color: Tokens.muted;
                     }
+                }
+            }
+            HorizontalLayout {
+                alignment: center;
+                spacing: 8px;
+                StatusPill { text: root.ac_text; ok: true; }
+                StatusPill { text: root.wmi_text; ok: root.wmi_ok; }
+                Rectangle { width: 8px; }
+                ThemeSwitcher {
+                    y: 6px;
+                    mode: root.theme_mode;
+                    selected(m) => { root.set_theme(m); }
                 }
             }
         }
 
-        // ---------------- 性能模式 ----------------
-        Rectangle { height: 10px; background: transparent; }
-        HorizontalLayout {
-            spacing: 8px;
-            alignment: start;
-            Text { text: "性能模式"; font-size: 11px; color: Tokens.muted; }
-            Text { text: "切换固件性能档（GPFM / SPFM）"; font-size: 11px; color: Tokens.faint; }
-        }
-        Rectangle { height: 6px; background: transparent; }
+        Rectangle { height: 18px; }
+
+        SectionHeader { title: "性能模式"; hint: "SPFM / GPFM"; }
+        Rectangle { height: 8px; }
         Rectangle {
-            height: 66px;
-            border-radius: 12px;
+            height: 84px;
+            border-radius: 14px;
             background: Tokens.card;
             border-width: 1px;
             border-color: Tokens.line;
             HorizontalLayout {
-                padding-left: 14px;
-                padding-right: 12px;
+                padding-left: 20px;
+                padding-right: 20px;
                 alignment: space-between;
                 VerticalLayout {
                     alignment: center;
-                    spacing: 1px;
-                    Text { text: "当前模式"; font-size: 13px; color: Tokens.fg; }
-                    Text { text: "切换会立即生效并回读确认"; font-size: 11.5px; color: Tokens.muted; }
+                    spacing: 4px;
+                    Text {
+                        text: root.perf_mode == 2 ? "高性能" : (root.perf_mode == 1 ? "标准" : "未知模式");
+                        font-size: 16px;
+                        font-weight: 600;
+                        color: Tokens.fg;
+                    }
+                    Text {
+                        text: root.mode_desc;
+                        font-size: 12px;
+                        color: Tokens.muted;
+                    }
                 }
                 Rectangle {
-                    width: 152px;
-                    height: 30px;
-                    border-radius: 8px;
+                    width: 200px;
+                    height: 36px;
+                    y: (parent.height - 36px) / 2;
+                    border-radius: 9px;
                     background: Tokens.seg_track;
                     Rectangle {
-                        x: root.perf_mode == 2 ? 77px : 3px;
+                        x: root.perf_mode == 2 ? 101px : 3px;
                         y: 3px;
-                        width: 72px;
-                        height: 24px;
-                        border-radius: 6px;
-                        background: Tokens.seg_thumb;
-                        border-width: 1px;
+                        width: 96px;
+                        height: 30px;
+                        border-radius: 7px;
+                        background: root.perf_mode == 2 ? Tokens.accent : Tokens.seg_thumb;
+                        border-width: root.perf_mode == 2 ? 0px : 1px;
                         border-color: Tokens.seg_edge;
-                        animate x { duration: 240ms; easing: ease-in-out; }
+                        animate x { duration: 220ms; easing: ease-in-out; }
+                        animate background { duration: 180ms; }
                     }
                     HorizontalLayout {
                         padding-left: 3px;
                         padding-right: 3px;
-                        padding-top: 3px;
-                        padding-bottom: 3px;
                         spacing: 2px;
                         Rectangle {
-                            width: 72px;
-                            height: 24px;
+                            width: 96px;
                             background: transparent;
                             Text {
                                 text: "标准";
-                                font-size: 12px;
+                                font-size: 12.5px;
+                                font-weight: root.perf_mode == 1 ? 600 : 400;
                                 color: root.perf_mode == 1 ? Tokens.fg : Tokens.muted;
-                                font-weight: root.perf_mode == 1 ? 500 : 400;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
                             }
                             TouchArea {
+                                mouse-cursor: default;
                                 clicked => { if (root.perf_mode != 1) { root.set_mode(1); } }
                             }
                         }
                         Rectangle {
-                            width: 72px;
-                            height: 24px;
+                            width: 96px;
                             background: transparent;
                             Text {
                                 text: "高性能";
-                                font-size: 12px;
-                                color: root.perf_mode == 2 ? Tokens.fg : Tokens.muted;
-                                font-weight: root.perf_mode == 2 ? 500 : 400;
+                                font-size: 12.5px;
+                                font-weight: root.perf_mode == 2 ? 600 : 400;
+                                color: root.perf_mode == 2 ? Tokens.accent_fg : Tokens.muted;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
                             }
                             TouchArea {
+                                mouse-cursor: default;
                                 clicked => { if (root.perf_mode != 2) { root.set_mode(2); } }
                             }
                         }
@@ -319,56 +469,73 @@ export component App inherits Window {
             }
         }
 
-        // ---------------- 实时状态 ----------------
-        Rectangle { height: 14px; background: transparent; }
-        HorizontalLayout {
-            spacing: 8px;
-            alignment: start;
-            Text { text: "实时状态"; font-size: 11px; color: Tokens.muted; }
-            Text { text: "每秒刷新"; font-size: 11px; color: Tokens.faint; }
-        }
-        Rectangle { height: 6px; background: transparent; }
-        HorizontalLayout {
-            spacing: 14px;
-            Rectangle {
-                border-radius: 12px;
-                background: Tokens.card;
-                border-width: 1px;
-                border-color: Tokens.line;
-                VerticalLayout {
-                    spacing: 0px;
-                    StatRow { label: "风扇 1"; value: root.fan1_text; show_line: false; }
-                    StatRow { label: "风扇 2"; value: root.fan2_text; }
-                    StatRow { label: "温度"; value: root.temp_text; }
-                    StatRow { label: "CPU 占用"; value: root.cpu_text; }
+        Rectangle { height: 20px; }
+
+        SectionHeader { title: "实时状态"; hint: "窗口可见时每秒刷新"; }
+        Rectangle { height: 8px; }
+        Rectangle {
+            border-radius: 14px;
+            background: Tokens.card;
+            border-width: 1px;
+            border-color: Tokens.line;
+            VerticalLayout {
+                spacing: 0px;
+                HorizontalLayout {
+                    height: 108px;
+                    MetricCell {
+                        label: "风扇 1";
+                        value: root.fan1_num;
+                        unit: root.fan1_num != "—" ? "RPM" : "";
+                        sub: "固件风扇 1 转速";
+                    }
+                    Rectangle { width: 1px; height: 64px; y: 22px; background: Tokens.line2; }
+                    MetricCell {
+                        label: "风扇 2";
+                        value: root.fan2_num;
+                        unit: root.fan2_num != "—" ? "RPM" : "";
+                        sub: "固件风扇 2 转速";
+                    }
+                    Rectangle { width: 1px; height: 64px; y: 22px; background: Tokens.line2; }
+                    MetricCell {
+                        label: "核心温度";
+                        value: root.temp_text;
+                        unit: root.temp_unit;
+                        sub: "ACPI 热区最高温";
+                    }
                 }
-            }
-            Rectangle {
-                border-radius: 12px;
-                background: Tokens.card;
-                border-width: 1px;
-                border-color: Tokens.line;
-                VerticalLayout {
-                    spacing: 0px;
-                    StatRow { label: "内存"; value: root.mem_text; show_line: false; }
-                    StatRow { label: "显示"; value: root.disp_text; }
-                    StatRow { label: "电源"; value: root.power_text; }
-                    StatRow { label: "固件接口"; value: root.ver_text; }
+                Rectangle { height: 1px; background: Tokens.line2; }
+                HorizontalLayout {
+                    height: 108px;
+                    MetricCell {
+                        label: "CPU 占用";
+                        value: root.cpu_text;
+                        unit: root.cpu_unit;
+                        sub: "全核平均负载";
+                    }
+                    Rectangle { width: 1px; height: 64px; y: 22px; background: Tokens.line2; }
+                    MetricCell {
+                        label: "内存占用";
+                        value: root.mem_text;
+                        unit: root.mem_unit;
+                        sub: root.mem_sub;
+                    }
+                    Rectangle { width: 1px; height: 64px; y: 22px; background: Tokens.line2; }
+                    MetricCell {
+                        label: "显示刷新率";
+                        value: root.disp_text;
+                        unit: root.disp_unit;
+                        sub: root.disp_sub;
+                    }
                 }
             }
         }
 
-        // ---------------- 按键开关 ----------------
-        Rectangle { height: 14px; background: transparent; }
-        HorizontalLayout {
-            spacing: 8px;
-            alignment: start;
-            Text { text: "按键开关"; font-size: 11px; color: Tokens.muted; }
-            Text { text: "写入后回读确认"; font-size: 11px; color: Tokens.faint; }
-        }
-        Rectangle { height: 6px; background: transparent; }
+        Rectangle { height: 20px; }
+
+        SectionHeader { title: "按键与设备开关"; hint: "写入后立即回读确认"; }
+        Rectangle { height: 8px; }
         Rectangle {
-            border-radius: 12px;
+            border-radius: 14px;
             background: Tokens.card;
             border-width: 1px;
             border-color: Tokens.line;
@@ -376,49 +543,72 @@ export component App inherits Window {
                 spacing: 0px;
                 SwitchRow {
                     label: "Windows 键锁";
-                    why: "关闭后 Win 键不触发开始菜单";
                     checked: root.win_lock;
                     ready: root.locks_ready;
                     toggled => { root.toggle("win_lock", root.win_lock ? 0 : 1); }
                 }
-                Rectangle { height: 1px; background: Tokens.line2; }
                 SwitchRow {
                     label: "Fn 键锁";
-                    why: "反转功能键（F1–F12）与多媒体键行为";
+                    hint: "开启后 F1–F12 默认执行功能键";
                     checked: root.fn_lock;
                     ready: root.locks_ready;
                     toggled => { root.toggle("fn_lock", root.fn_lock ? 0 : 1); }
                 }
-                Rectangle { height: 1px; background: Tokens.line2; }
                 SwitchRow {
                     label: "Copilot 键锁";
-                    why: "禁用键盘上的 Copilot 键";
                     checked: root.copilot_lock;
                     ready: root.locks_ready;
                     toggled => { root.toggle("copilot_lock", root.copilot_lock ? 0 : 1); }
                 }
-                Rectangle { height: 1px; background: Tokens.line2; }
                 SwitchRow {
-                    label: "Turbo";
-                    why: "固件 Turbo 状态（GTPS / STPS）";
+                    label: "Turbo 模式";
+                    hint: "固件 Turbo 开关（GTPS / STPS）";
                     checked: root.turbo;
                     ready: root.locks_ready;
+                    show_divider: false;
                     toggled => { root.toggle("turbo", root.turbo ? 0 : 1); }
                 }
             }
         }
+
         VerticalLayout {
             alignment: end;
-            Rectangle {
+            HorizontalLayout {
                 height: 34px;
+                alignment: space-between;
+                padding-left: 4px;
+                padding-right: 4px;
+                Text {
+                    text: root.status_text;
+                    font-size: 11.5px;
+                    color: root.status_err ? Tokens.red : Tokens.muted;
+                    vertical-alignment: center;
+                }
                 HorizontalLayout {
-                    padding-left: 2px;
-                    alignment: start;
+                    alignment: center;
+                    spacing: 12px;
                     Text {
-                        text: root.status_text;
+                        text: "固件接口 " + root.ver_text;
                         font-size: 11.5px;
-                        color: root.status_err ? Tokens.red : Tokens.muted;
+                        color: Tokens.faint;
                         vertical-alignment: center;
+                    }
+                    Rectangle {
+                        width: 66px;
+                        height: 24px;
+                        y: 5px;
+                        border-radius: 6px;
+                        background: refresh_touch.has-hover ? Tokens.pill_hover : Tokens.pill;
+                        Text {
+                            text: "刷新";
+                            font-size: 12px;
+                            color: Tokens.fg2;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        refresh_touch := TouchArea {
+                            clicked => { root.refresh(); }
+                        }
                     }
                 }
             }

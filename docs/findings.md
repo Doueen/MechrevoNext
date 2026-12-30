@@ -10,7 +10,7 @@
 | `crates/mm-core` | 硬件访问层：`wmi`（root\WMI `OemWMIMethod.OemWMIfun` COM 调用）、`sensors`（内存/电源/显示/CPU 使用率，无需管理员） |
 | `crates/mmctl` | 命令行探针：`env` / `fans` / `mode` / `status` / `probe` |
 
-## 当前状态
+## 早期状态（2026-12-28，BIOS 1.07 阶段，后已升级 1.15 解锁）
 
 - `mmctl env`：可用（内存、电源、显示模式、CPU 使用率）
 - `mmctl fans|mode`：需要管理员；在**本机 BIOS 1.07** 上 WMI 调用返回 `WBEM_E_FAILED`（见下）
@@ -137,3 +137,18 @@ ITE IT5571 EC（EC 版本 1.7.0）。
 - `mmd` 以 Windows 服务（session 0）运行后，`EnumDisplaySettingsW` 只能返回 1024×768 默认值（控制台模式运行在同一会话所以之前是对的）。
 - 修复：`mm-core` 的 `sensors::display()` 在结果为 1024×768（或枚举失败）时改查 WMI `root\cimv2 Win32_VideoController`（`CurrentHorizontalResolution/VerticalResolution/RefreshRate`），结果缓存 10s；实测服务返回 `3840×2160 @ 60 Hz`，单次 state 约 240 ms（含 150 ms CPU 采样）。
 - 另：原 OEM 控制中心（GCUBridge/GCUService/SystrayComponent）仍在本机运行，可能与本工具争抢 EC 状态（观察过 perf_mode 被改回 2）；正式替换时应卸载 OEM 服务。
+
+## 2026-12-30 安全加固、UI 美化与主题主动切换
+
+### Review 后加固（mmd / mm-core）
+- 写接口 `set` 严格校验：`perf_mode` 仅允许 1/2，`win_lock/fn_lock/copilot_lock/turbo` 仅允许 0/1，缺失或类型错误 `value` 直接拒绝。
+- 所有 setter 均写后回读校验（含 `win/fn/copilot/turbo`），失败时 `mmd` 返回 `ok:false` + 回读后的快照，UI 开关回弹实际硬件值。
+- RPC 客户端权限：通过 `GetExtendedTcpTable` 反查连接对端 PID，`OpenProcessToken` + `TokenIntegrityLevel` 要求客户端进程达到 Medium IL（0x2000）；Low IL / AppContainer 沙箱进程拒绝写。行长限制 64 KB、并发连接上限 32、读超时 500ms。
+- 停止/恢复：`stop` 原子标志在所有连接与 worker 循环中检查，空闲连接不再导致 `worker.join()` 卡死；`run_loop` 失败以 `ServiceSpecific(1)` 退出并写入 `C:\ProgramData\MechrevoNext\mmd.log`；`mmd install` 内建 `update_failure_actions` + `set_failure_actions_on_non_crash_failures(true)`。
+- 性能：`ThermalSensor` 复用 COM 会话、`CpuSampler` 增量采样（空闲预热避免首帧偏高），风扇数组固定两槽对齐。实测单次 `state` RPC 从 270–907ms 降至 **78–107ms**。
+
+### UI 美化（Apple HIG 布局 + Quiet Surface）与主动主题切换
+- 布局重构：顶栏状态胶囊（成对软底/深字绿红令牌）+ 性能模式卡（紫色选中分段滑块）+ 2×3 大数字指标网格 + 紧凑开关列表 + 底栏状态与刷新按钮。浅色/暗色双套令牌经实机截图核对对比度。
+- 主题切换：顶栏 `ThemeSwitcher`（跟随 / 浅色 / 深色）与托盘菜单「主题」子菜单共用 `set_theme` 回调，写入 `HKCU\Software\MechrevoNext\ThemeMode`（DWORD 0/1/2）持久化；`--dark/--light` 仅为当次启动覆盖、不落盘；模式 0 下后台每 1.2s 轮询 `AppsUseLightTheme` 自动跟随系统变化。
+- 单实例：`Local\MechrevoNextMmuiMutex` 互斥锁防多开；二次非 minimized 启动通过进程快照 + 窗口标题匹配前置已有实例。
+- 实测：真实鼠标点击「深色」→ `ThemeMode=2` 且背景由 `(245,245,247)` 变为 `(22,22,25)`；重启不带参数自动恢复所选主题；点击「跟随系统」恢复 `ThemeMode=0`。

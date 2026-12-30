@@ -17,7 +17,7 @@ pub struct DisplayState {
 #[derive(Debug, Clone, Serialize)]
 pub struct SystemState {
     pub wmi_ver: Option<u32>,
-    pub fans: Vec<u16>,
+    pub fans: Vec<Option<u16>>,
     pub perf_mode: Option<u8>,
     pub win_lock: Option<u8>,
     pub fn_lock: Option<u8>,
@@ -36,7 +36,11 @@ pub struct SystemState {
 }
 
 impl SystemState {
-    pub fn collect(w: Option<&OemWmi>, cpu_ms: u64) -> Self {
+    pub fn collect(
+        w: Option<&OemWmi>,
+        thermal: Option<&thermal::ThermalSensor>,
+        cpu: &mut sensors::CpuSampler,
+    ) -> Self {
         let mut s = SystemState {
             wmi_ver: None,
             fans: Vec::new(),
@@ -58,7 +62,7 @@ impl SystemState {
         };
         if let Some(w) = w {
             s.wmi_ver = w.interface_version().ok();
-            s.fans = (0u8..2).filter_map(|i| w.fan_rpm(i).ok()).collect();
+            s.fans = (0u8..2).map(|i| w.fan_rpm(i).ok()).collect();
             s.perf_mode = w.perf_mode_code().ok();
             s.win_lock = w.win_lock().ok();
             s.fn_lock = w.fn_lock().ok();
@@ -84,12 +88,30 @@ impl SystemState {
                 bpp: d.bpp,
             };
         }
-        if let Some(c) = sensors::cpu_usage(cpu_ms) {
+        if let Some(c) = cpu.sample() {
             s.cpu_pct = c;
         }
-        if let Ok(Some(t)) = thermal::thermal_zone_celsius() {
+        let temp = match thermal {
+            Some(ts) => ts.hottest_celsius().ok().flatten(),
+            None => None,
+        };
+        if let Some(t) = temp {
             s.thermal_c = Some((t * 10.0).round() / 10.0);
         }
         s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn fans_array_keeps_slot_alignment_when_one_fan_missing() {
+        // Simulate the alignment contract produced by collect(): a None in
+        // slot 0 must serialize as null at index 0 rather than shifting fan 2.
+        let fans = vec![None, Some(4000u16)];
+        let v = serde_json::json!({ "fans": fans });
+        assert_eq!(v["fans"][0], serde_json::Value::Null);
+        assert_eq!(v["fans"][1], 4000);
+        assert_eq!(v["fans"].as_array().unwrap().len(), 2);
     }
 }

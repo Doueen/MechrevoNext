@@ -2406,6 +2406,7 @@ dependencies = [
  "mm-core",
  "serde",
  "serde_json",
+ "windows",
  "windows-service",
 ]
 
