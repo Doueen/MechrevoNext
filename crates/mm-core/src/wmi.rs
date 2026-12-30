@@ -372,6 +372,76 @@ impl OemWmi {
     }
 }
 
+/// Query the active display mode through WMI (`root\cimv2 Win32_VideoController`).
+///
+/// Needed by the daemon: `EnumDisplaySettings` inside a session-0 service only
+/// ever reports the 1024x768 default, while this returns the real desktop mode.
+pub fn video_controller_display() -> Option<(u32, u32, u32)> {
+    unsafe {
+        let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+        if hr.is_err() && hr.0 != 0x8001_0106u32 as i32 {
+            return None;
+        }
+        let locator: IWbemLocator =
+            CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER).ok()?;
+        let ns = BSTR::from("ROOT\\CIMV2");
+        let empty = BSTR::new();
+        let services = locator
+            .ConnectServer(&ns, &empty, &empty, &empty, 0, &empty, None::<&IWbemContext>)
+            .ok()?;
+        let _ = CoSetProxyBlanket(
+            &services,
+            RPC_C_AUTHN_WINNT,
+            RPC_C_AUTHZ_NONE,
+            PCWSTR::null(),
+            RPC_C_AUTHN_LEVEL_CALL,
+            RPC_C_IMP_LEVEL_IMPERSONATE,
+            None,
+            EOAC_NONE,
+        );
+        let query = BSTR::from(
+            "SELECT CurrentHorizontalResolution, CurrentVerticalResolution, CurrentRefreshRate \
+             FROM Win32_VideoController",
+        );
+        let wql = BSTR::from("WQL");
+        let en = services
+            .ExecQuery(
+                &wql,
+                &query,
+                WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
+                None::<&IWbemContext>,
+            )
+            .ok()?;
+        loop {
+            let mut objs: [Option<IWbemClassObject>; 1] = [None];
+            let mut returned = 0u32;
+            if en.Next(WBEM_INFINITE, &mut objs, &mut returned).is_err() || returned == 0 {
+                break;
+            }
+            let Some(obj) = objs[0].take() else { continue };
+            let w = prop_u32(&obj, "CurrentHorizontalResolution").unwrap_or(0);
+            let h = prop_u32(&obj, "CurrentVerticalResolution").unwrap_or(0);
+            let hz = prop_u32(&obj, "CurrentRefreshRate").unwrap_or(0);
+            if w > 0 && h > 0 {
+                return Some((w, h, hz));
+            }
+        }
+        None
+    }
+}
+
+unsafe fn prop_u32(obj: &IWbemClassObject, name: &str) -> Option<u32> {
+    let mut var = VARIANT::default();
+    let n = wide(name);
+    obj.Get(pcw(&n), 0, &mut var, None, None).ok()?;
+    let v = variant_u32(&var);
+    if v == 0 {
+        None
+    } else {
+        Some(v)
+    }
+}
+
 fn variant_bstr(var: &VARIANT) -> Option<String> {
     unsafe {
         if var.Anonymous.Anonymous.vt != VT_BSTR {

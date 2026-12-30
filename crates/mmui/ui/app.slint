@@ -102,6 +102,30 @@ component SwitchRow inherits Rectangle {
     }
 }
 
+// Notification-area icon. Must be the root of its own exported component.
+export component Tray inherits SystemTrayIcon {
+    icon: @image-url("tray.png");
+    tooltip: "Mechrevo Next";
+    title: "Mechrevo Next";
+
+    callback open_window();
+    callback quit_app();
+
+    clicked => { root.open_window(); }
+
+    Menu {
+        MenuItem {
+            title: "打开控制中心";
+            activated => { root.open_window(); }
+        }
+        MenuSeparator { }
+        MenuItem {
+            title: "退出";
+            activated => { root.quit_app(); }
+        }
+    }
+}
+
 export component App inherits Window {
     title: "Mechrevo Next";
     width: 1000px;

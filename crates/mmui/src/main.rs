@@ -10,6 +10,9 @@ use slint::ComponentHandle;
 
 slint::include_modules!();
 
+#[cfg(windows)]
+mod winfocus;
+
 const DAEMON: &str = "127.0.0.1:47321";
 
 fn rpc(req: Value) -> Value {
@@ -145,14 +148,12 @@ fn apply_state(ui: &App, v: &Value) {
     ui.set_status_text(format!("已连接 · 守护进程 127.0.0.1:47321 · {hh:02}:{mm:02}:{ss:02}").into());
 }
 
-fn windows_dark_mode() -> bool {
-    if let Some(a) = std::env::args().nth(1) {
-        if a == "--dark" {
-            return true;
-        }
-        if a == "--light" {
-            return false;
-        }
+fn windows_dark_mode(args: &[String]) -> bool {
+    if args.iter().any(|a| a == "--dark") {
+        return true;
+    }
+    if args.iter().any(|a| a == "--light") {
+        return false;
     }
     let out = std::process::Command::new("reg")
         .args([
@@ -197,8 +198,31 @@ fn apply_theme(ui: &App, dark: bool) {
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    let args: Vec<String> = std::env::args().collect();
+    let minimized = args.iter().any(|a| a == "--minimized");
+
     let ui = App::new()?;
-    apply_theme(&ui, windows_dark_mode());
+    apply_theme(&ui, windows_dark_mode(&args));
+
+    // Closing the window hides it (the app keeps living in the tray); only
+    // "退出" in the tray menu actually quits.
+    ui.window().on_close_requested(|| slint::CloseRequestResponse::HideWindow);
+
+    let tray = Tray::new()?;
+    {
+        let weak = ui.as_weak();
+        tray.on_open_window(move || {
+            if let Some(ui) = weak.upgrade() {
+                let _ = ui.show();
+                #[cfg(windows)]
+                winfocus::focus_main_window();
+            }
+        });
+    }
+    tray.on_quit_app(|| {
+        let _ = slint::quit_event_loop();
+    });
+    tray.show()?;
 
     let (tx, rx) = mpsc::channel::<Value>();
     {
@@ -241,5 +265,10 @@ fn main() -> Result<(), slint::PlatformError> {
         let _ = tx_toggle.send(json!({"cmd": "set", "target": target.as_str(), "value": v}));
     });
 
-    ui.run()
+    if !minimized {
+        ui.show()?;
+    }
+    // run_event_loop (not run_event_loop_until_quit) is enough: the visible
+    // tray icon keeps the loop alive while the window is hidden.
+    slint::run_event_loop()
 }

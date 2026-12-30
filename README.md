@@ -11,7 +11,7 @@
 | `crates/mm-core` | 库：WMI COM 客户端、WMAA 命令集、传感器、温度 | — |
 | `crates/mmctl` | 命令行探针（`env` / `state` / `set-mode` / `fans` / `mode` / `probe`） | — |
 | `crates/mmd` | 后台服务（SYSTEM）：持有 WMI 会话，在 `127.0.0.1:47321` 提供 JSON-lines RPC | 工作集 ≈ 5–12 MB |
-| `crates/mmui` | Slint 原生界面（软件渲染，无 WebView2），每秒轮询 `mmd` | 工作集 ≈ 29 MB / 私有 ≈ 10 MB |
+| `crates/mmui` | Slint 原生界面（软件渲染，无 WebView2）+ 系统托盘，每秒轮询 `mmd` | 托盘常驻 ≈ 19 MB / 私有 ≈ 3 MB；开窗 ≈ 30 MB / 私有 ≈ 10 MB |
 
 对比：原 OEM 栈常驻 ≈ 248 MB（GCUBridge 57 + GCUService 144 + Systray 47），安装包 312 MB。
 Tauri 2/WebView2 原型实测 ≈ 390 MB（6 个进程）——已弃用，改 Slint。
@@ -24,20 +24,38 @@ cargo build --release
 
 ## 使用
 
+### 安装（推荐）
+
+```powershell
+cargo build --release
+powershell -ExecutionPolicy Bypass -File scripts\install.ps1   # 需管理员
+```
+
+安装到 `C:\Program Files\MechrevoNext\`（`mmd.exe` + `mmui.exe` + `mmctl.exe`，共约 8 MB）：
+
+- `mmd` 注册为 Windows 服务（LocalSystem，自动启动，失败自动重启）；
+- `mmui` 写入 `HKCU\...\Run`：`"C:\Program Files\MechrevoNext\mmui.exe" --minimized`（登录后只显示托盘图标）；
+- 可在任务栏托盘图标上左键打开窗口、右键「打开控制中心 / 退出」。
+
+卸载：`powershell -ExecutionPolicy Bypass -File scripts\uninstall.ps1`（需管理员）。
+
+### 手动运行
+
 ```sh
-# 1) 以管理员运行守护进程（测试用控制台模式；或 mmd install 注册为 Windows 服务）
-./target/release/mmd.exe run
-./target/release/mmd.exe install     # 管理员：安装并启动服务（自动启动）
-./target/release/mmd.exe uninstall   # 管理员：停止并删除服务
+./target/release/mmd.exe run        # 测试用控制台模式
+./target/release/mmd.exe install    # 管理员：安装并启动服务（自动启动）
+./target/release/mmd.exe uninstall  # 管理员：停止并删除服务
 
-# 2) 启动界面（普通权限即可）
-./target/release/mmui.exe
+./target/release/mmui.exe            # 启动界面 + 托盘
+./target/release/mmui.exe --minimized  # 只显示托盘图标
+./target/release/mmui.exe --dark     # 强制暗色（--light 强制浅色）
 
-# 3) 命令行探针
 ./target/release/mmctl env            # 无需管理员：内存/电源/显示/CPU
 ./target/release/mmctl state          # 需管理员：WMAA 全部只读状态
 ./target/release/mmctl set-mode <1|2> # 需管理员：切换性能模式（写后回读校验）
 ```
+
+界面行为：关闭窗口 = 隐藏到托盘（进程继续运行）；只有托盘菜单「退出」才真正结束进程。
 
 ## mmd RPC（127.0.0.1:47321，每行一个 JSON）
 

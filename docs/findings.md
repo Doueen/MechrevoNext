@@ -113,3 +113,27 @@ ITE IT5571 EC（EC 版本 1.7.0）。
 
 - `mmd` 新并发模型（每连接线程 + 单 WMI worker）已部署到 `scratch\mrccin\mmd.exe` 运行：8 个并发客户端全部成功返回（排队 ~0.2s/个，不再出现 10053 断连），工作集 12.2 MB / 私有 2 MB。
 - `mmui --dark` 暗色令牌实测通过（截图确认对比度与控件可读）；`--light` 可强制浅色；默认读系统 AppsUseLightTheme。
+
+## 2026-12-30 系统托盘 + 服务安装（1+2 完成）
+
+### 托盘（Slint 1.19 原生 `SystemTrayIcon`，不需要自写 Win32 消息循环）
+- `slint` 加 feature `system-tray`（注意：cargo 需能访问 crates.io，本机经 7897 代理时用 `CARGO_HTTP_PROXY=http://127.0.0.1:7897`）。
+- `ui/app.slint` 新增根组件 `Tray inherits SystemTrayIcon`：`icon: @image-url("tray.png")`（32×32 程序生成的紫色圆角方块 + 白色 M），`Menu { MenuItem "打开控制中心" / MenuSeparator / MenuItem "退出" }`，`clicked => open_window`。
+  Slint 生成的 Rust API 没有 `on_clicked`（`clicked` 是内建回调），在 .slint 里转发到自定义回调 `open_window` 即可。
+- 关闭窗口：`ui.window().on_close_requested(|| CloseRequestResponse::HideWindow)`；`slint::run_event_loop()` 在托盘可见时不会因窗口隐藏而退出（不要用 `ui.run()`，它会在返回时 hide）。
+- 托盘点击恢复窗口后 `FindWindowW(None,"Mechrevo Next")` + `ShowWindow(SW_SHOW)` + `SetForegroundWindow`（实测真实点击后 `GetForegroundWindow()==主窗口`）。
+- 实测（安装到 Program Files 后）：`--minimized` 启动只创建托盘窗口，**工作集 19.1 MB / 私有 2.9 MB**；点开窗口后 30.2 MB / 10.1 MB；关闭窗口隐藏后进程存活。
+- 真实鼠标验证：左键托盘→窗口显示并前置；右键→菜单（`#32768`）；点「退出」或 Down/Down/Enter → 进程退出、托盘图标注销。
+- Windows 11 新托盘图标默认在溢出区：`HKCU\Control Panel\NotifyIconSettings\<hash>` 的 `IsPromoted=1` 才会常显（键按 exe 路径哈希，装到新路径后要重新设；install.ps1 里做 best-effort 设置）。
+
+### 安装/自启动
+- `mmd install` 改为可重入：已存在则 stop → 等 Stopped → delete → 等记录消失 → 重新 create + start → 轮询到 Running（100×100ms）；`mmd uninstall` 同样等待删除完成。
+- `scripts/install.ps1`（需管理员）：停 mmui/mmd → 复制 `mmd.exe/mmui.exe/mmctl.exe` 到 `C:\Program Files\MechrevoNext\`（278 KB / 7.74 MB / 183 KB）→ `mmd.exe install` → `sc failure mmd reset= 86400 actions= restart/5000/restart/10000/restart/30000` → `HKCU\...\Run\MechrevoNext = "<dest>\mmui.exe" --minimized` → 提升托盘图标 → 校验服务状态。
+- `scripts/uninstall.ps1`：停 mmui → `mmd uninstall` → 删 Run 项 → 删目录。
+- 实测：服务 `mmd` State=Running / StartMode=Auto / StartName=LocalSystem / PathName=`"C:\Program Files\MechrevoNext\mmd.exe"`；进程工作集 11.8 MB、私有 1.7 MB；RPC `state` 返回 `wmi_ver 0x00020004`、fans、thermal 正常（SYSTEM 下 WMI 可用）。
+- 安装后总占用：mmd 11.8 MB + mmui(托盘) 19.1 MB ≈ 31 MB（原 OEM 常驻 ≈ 248 MB）；磁盘 8.2 MB（原 312 MB）。
+
+### 服务化后发现的 session-0 问题与修复
+- `mmd` 以 Windows 服务（session 0）运行后，`EnumDisplaySettingsW` 只能返回 1024×768 默认值（控制台模式运行在同一会话所以之前是对的）。
+- 修复：`mm-core` 的 `sensors::display()` 在结果为 1024×768（或枚举失败）时改查 WMI `root\cimv2 Win32_VideoController`（`CurrentHorizontalResolution/VerticalResolution/RefreshRate`），结果缓存 10s；实测服务返回 `3840×2160 @ 60 Hz`，单次 state 约 240 ms（含 150 ms CPU 采样）。
+- 另：原 OEM 控制中心（GCUBridge/GCUService/SystrayComponent）仍在本机运行，可能与本工具争抢 EC 状态（观察过 perf_mode 被改回 2）；正式替换时应卸载 OEM 服务。

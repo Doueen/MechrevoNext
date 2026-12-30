@@ -64,23 +64,53 @@ pub fn power() -> Option<PowerInfo> {
 }
 
 pub fn display() -> Option<DisplayInfo> {
-    unsafe {
-        let mut dm = DEVMODEW {
-            dmSize: std::mem::size_of::<DEVMODEW>() as u16,
-            ..Default::default()
-        };
-        let ok = EnumDisplaySettingsW(None, ENUM_CURRENT_SETTINGS, &mut dm);
-        if ok.as_bool() {
-            Some(DisplayInfo {
-                width: dm.dmPelsWidth,
-                height: dm.dmPelsHeight,
-                refresh_hz: dm.dmDisplayFrequency,
-                bpp: dm.dmBitsPerPel,
-            })
-        } else {
-            None
+    let mut dm = DEVMODEW {
+        dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+        ..Default::default()
+    };
+    let ok = unsafe { EnumDisplaySettingsW(None, ENUM_CURRENT_SETTINGS, &mut dm) }.as_bool();
+    let local = if ok {
+        Some(DisplayInfo {
+            width: dm.dmPelsWidth,
+            height: dm.dmPelsHeight,
+            refresh_hz: dm.dmDisplayFrequency,
+            bpp: dm.dmBitsPerPel,
+        })
+    } else {
+        None
+    };
+    // A session-0 service always gets the 1024x768 default from
+    // EnumDisplaySettings; ask WMI for the real desktop mode instead (cached).
+    if let Some(d) = &local {
+        if !(d.width == 1024 && d.height == 768) {
+            return local;
         }
     }
+    match cached_wmi_display() {
+        Some((w, h, hz)) => Some(DisplayInfo {
+            width: w,
+            height: h,
+            refresh_hz: hz,
+            bpp: local.as_ref().map(|d| d.bpp).unwrap_or(32),
+        }),
+        None => local,
+    }
+}
+
+/// `Win32_VideoController` query is ~50 ms, so keep the answer for 10 s.
+fn cached_wmi_display() -> Option<(u32, u32, u32)> {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    static CACHE: Mutex<Option<(Instant, Option<(u32, u32, u32)>)>> = Mutex::new(None);
+    let mut guard = CACHE.lock().ok()?;
+    if let Some((at, val)) = *guard {
+        if at.elapsed() < Duration::from_secs(10) {
+            return val;
+        }
+    }
+    let val = crate::wmi::video_controller_display();
+    *guard = Some((Instant::now(), val));
+    val
 }
 
 fn ft_to_u64(ft: FILETIME) -> u64 {

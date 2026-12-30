@@ -9,7 +9,6 @@
 
 #[cfg(windows)]
 mod svc {
-    use std::ffi::OsString;
     use std::io::{BufRead, BufReader, Write};
     use std::net::{TcpListener, TcpStream};
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -208,34 +207,98 @@ mod windows_service_main {
     }
 
     use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
-    use windows_service::service::{ServiceAccess, ServiceErrorControl, ServiceInfo, ServiceStartType};
+    use windows_service::service::{
+        ServiceAccess, ServiceErrorControl, ServiceInfo, ServiceStartType,
+    };
 
+    /// Install (or reinstall) the service and wait until it is Running.
+    /// Safe to re-run: an existing definition is stopped and replaced so the
+    /// binary path is always refreshed.
     pub fn install() -> anyhow::Result<()> {
-        let mgr = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CREATE_SERVICE)?;
+        let mgr = ServiceManager::local_computer(
+            None::<&str>,
+            ServiceManagerAccess::CREATE_SERVICE | ServiceManagerAccess::CONNECT,
+        )?;
         let exe = std::env::current_exe()?;
+
+        if let Ok(old) = mgr.open_service(
+            svc::SERVICE_NAME,
+            ServiceAccess::STOP | ServiceAccess::DELETE | ServiceAccess::QUERY_STATUS,
+        ) {
+            let _ = old.stop();
+            for _ in 0..50 {
+                match old.query_status() {
+                    Ok(st) if st.current_state == ServiceState::Stopped => break,
+                    _ => std::thread::sleep(Duration::from_millis(100)),
+                }
+            }
+            let _ = old.delete();
+            drop(old);
+            for _ in 0..50 {
+                if mgr
+                    .open_service(svc::SERVICE_NAME, ServiceAccess::QUERY_STATUS)
+                    .is_err()
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+
         let info = ServiceInfo {
             name: svc::SERVICE_NAME.into(),
             display_name: svc::DISPLAY_NAME.into(),
             service_type: ServiceType::OWN_PROCESS,
             start_type: ServiceStartType::AutoStart,
             error_control: ServiceErrorControl::Normal,
-            executable_path: exe,
+            executable_path: exe.clone(),
             launch_arguments: Vec::new(),
             dependencies: Vec::new(),
             account_name: None,
             account_password: None,
         };
-        let svc = mgr.create_service(&info, ServiceAccess::START | ServiceAccess::CHANGE_CONFIG)?;
-        let _ = svc.start(&[] as &[&str]);
-        println!("installed and started {}", svc::SERVICE_NAME);
-        Ok(())
+        let s = mgr.create_service(&info, ServiceAccess::START | ServiceAccess::QUERY_STATUS)?;
+        s.start(&[] as &[&str])?;
+        for _ in 0..100 {
+            if let Ok(st) = s.query_status() {
+                if st.current_state == ServiceState::Running {
+                    println!(
+                        "installed {} -> {} (running)",
+                        svc::SERVICE_NAME,
+                        exe.display()
+                    );
+                    return Ok(());
+                }
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        anyhow::bail!("service installed but did not reach the Running state");
     }
 
     pub fn uninstall() -> anyhow::Result<()> {
         let mgr = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?;
-        let svc = mgr.open_service(svc::SERVICE_NAME, ServiceAccess::STOP | ServiceAccess::DELETE)?;
-        let _ = svc.stop();
-        let _ = svc.delete();
+        let s = mgr.open_service(
+            svc::SERVICE_NAME,
+            ServiceAccess::STOP | ServiceAccess::DELETE | ServiceAccess::QUERY_STATUS,
+        )?;
+        let _ = s.stop();
+        for _ in 0..50 {
+            match s.query_status() {
+                Ok(st) if st.current_state == ServiceState::Stopped => break,
+                _ => std::thread::sleep(Duration::from_millis(100)),
+            }
+        }
+        s.delete()?;
+        drop(s);
+        for _ in 0..50 {
+            if mgr
+                .open_service(svc::SERVICE_NAME, ServiceAccess::QUERY_STATUS)
+                .is_err()
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
         println!("stopped and deleted {}", svc::SERVICE_NAME);
         Ok(())
     }
