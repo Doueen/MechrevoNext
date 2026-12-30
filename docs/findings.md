@@ -108,3 +108,8 @@ ITE IT5571 EC（EC 版本 1.7.0）。
 - 界面按 Quiet Surface 令牌实现：单底面 + 白卡 + 发丝线，单一强调色，分段控件滑块 240ms 缓动，开关 220ms。
   默认浅色，启动时读 `HKCU\...\Themes\Personalize\AppsUseLightTheme` 决定是否切换暗色令牌。
 - 待办：系统托盘、自启动安装（`mmd install` 需管理员确认）、风扇曲线（未验证）、暗色主题实测。
+
+### 2026-12-30 后续验证
+
+- `mmd` 新并发模型（每连接线程 + 单 WMI worker）已部署到 `scratch\mrccin\mmd.exe` 运行：8 个并发客户端全部成功返回（排队 ~0.2s/个，不再出现 10053 断连），工作集 12.2 MB / 私有 2 MB。
+- `mmui --dark` 暗色令牌实测通过（截图确认对比度与控件可读）；`--light` 可强制浅色；默认读系统 AppsUseLightTheme。

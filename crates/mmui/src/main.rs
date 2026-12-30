@@ -146,6 +146,14 @@ fn apply_state(ui: &App, v: &Value) {
 }
 
 fn windows_dark_mode() -> bool {
+    if let Some(a) = std::env::args().nth(1) {
+        if a == "--dark" {
+            return true;
+        }
+        if a == "--light" {
+            return false;
+        }
+    }
     let out = std::process::Command::new("reg")
         .args([
             "query",
