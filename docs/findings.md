@@ -95,3 +95,16 @@ ITE IT5571 EC（EC 版本 1.7.0）。
 - `mmd.exe` 工作集 ≈ 11.7–12.3 MB（常驻守护进程目标达成）。
 - **Tauri 2 (WebView2) 仪表盘 `mmui.exe` 实测：进程 27 MB + msedgewebview2 6 个进程工作集 ≈ 390 MB（私有 ≈ 210 MB）；加 `--disable-gpu` 仍 ≈ 340 MB**。
   → 放弃 Tauri/WebView2，UI 改用 Slint 原生渲染（目标 UI 进程 < 30 MB）。
+
+## 2026-12-30 Slint 原生界面（替换 Tauri）
+
+- 放弃 Tauri/WebView2 后，`crates/mmui` 改为 **Slint 1.19（winit + 软件渲染）** 单文件 `ui/app.slint`。
+- 实测（150% DPI，窗口 1000×720）：`mmui.exe` 工作集 ≈ 28.7 MB，私有 ≈ 10.1 MB，**无 msedgewebview2 子进程**。
+  `mmd.exe` 工作集稳定在 5–12 MB。
+- 交互实测（真实鼠标点击界面）：
+  - 点「高性能」→ `mmd` state `perf_mode=2`；点「标准」→ `perf_mode=1`。
+  - 点「Fn 键锁」开关 → `fn_lock=1`，再点 → `0`。
+- `mmd` 并发模型改为：每连接一个线程 → 请求送单 worker 线程（独占 COM/WMI 会话）→ 回复；避免慢请求阻塞 accept。
+- 界面按 Quiet Surface 令牌实现：单底面 + 白卡 + 发丝线，单一强调色，分段控件滑块 240ms 缓动，开关 220ms。
+  默认浅色，启动时读 `HKCU\...\Themes\Personalize\AppsUseLightTheme` 决定是否切换暗色令牌。
+- 待办：系统托盘、自启动安装（`mmd install` 需管理员确认）、风扇曲线（未验证）、暗色主题实测。

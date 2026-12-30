@@ -69,9 +69,16 @@ mod svc {
         }
     }
 
-    fn serve_conn(w: Option<&OemWmi>, stream: TcpStream) {
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    enum Job {
+        Req {
+            req: Value,
+            reply: std::sync::mpsc::SyncSender<Value>,
+        },
+    }
+
+    fn serve_conn(stream: TcpStream, tx: std::sync::mpsc::Sender<Job>) {
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
         let reader = BufReader::new(match stream.try_clone() {
             Ok(s) => s,
             Err(_) => return,
@@ -84,7 +91,14 @@ mod svc {
                 continue;
             }
             let req: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
-            let resp = handle_request(w, &req);
+            let (rtx, rrx) = std::sync::mpsc::sync_channel::<Value>(1);
+            if tx.send(Job::Req { req, reply: rtx }).is_err() {
+                break;
+            }
+            let resp = match rrx.recv_timeout(Duration::from_secs(20)) {
+                Ok(v) => v,
+                Err(_) => json!({"ok": false, "error": "daemon worker timeout"}),
+            };
             let mut buf = serde_json::to_string(&resp).unwrap_or_else(|_| "{}".into());
             buf.push('\n');
             if out.write_all(buf.as_bytes()).is_err() {
@@ -103,27 +117,35 @@ mod svc {
             }
         };
         let _ = listener.set_nonblocking(true);
-        // WMI is created lazily on the thread that will use it.
-        let mut wmi: Option<OemWmi> = None;
-        let mut wmi_tried = false;
+
+        // Single worker thread owns the COM/WMI session; connections are served
+        // concurrently and funnel requests to it.
+        let (tx, rx) = std::sync::mpsc::channel::<Job>();
+        let worker = std::thread::spawn(move || {
+            let wmi = OemWmi::connect().ok();
+            if wmi.is_none() {
+                eprintln!("mmd: OemWmi connect failed (running unprivileged?)");
+            }
+            while let Ok(Job::Req { req, reply }) = rx.recv() {
+                let resp = handle_request(wmi.as_ref(), &req);
+                let _ = reply.send(resp);
+            }
+        });
+
         while !stop.load(Ordering::SeqCst) {
             match listener.accept() {
                 Ok((stream, _addr)) => {
-                    if !wmi_tried {
-                        wmi = OemWmi::connect().ok();
-                        wmi_tried = true;
-                        if wmi.is_none() {
-                            eprintln!("mmd: OemWmi connect failed (running unprivileged?)");
-                        }
-                    }
-                    serve_conn(wmi.as_ref(), stream);
+                    let tx2 = tx.clone();
+                    std::thread::spawn(move || serve_conn(stream, tx2));
                 }
                 Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(50));
+                    std::thread::sleep(Duration::from_millis(40));
                 }
-                Err(_) => std::thread::sleep(Duration::from_millis(200)),
+                Err(_) => std::thread::sleep(Duration::from_millis(150)),
             }
         }
+        drop(tx);
+        let _ = worker.join();
     }
 }
 
