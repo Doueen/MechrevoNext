@@ -152,3 +152,53 @@ ITE IT5571 EC（EC 版本 1.7.0）。
 - 主题切换：顶栏 `ThemeSwitcher`（跟随 / 浅色 / 深色）与托盘菜单「主题」子菜单共用 `set_theme` 回调，写入 `HKCU\Software\MechrevoNext\ThemeMode`（DWORD 0/1/2）持久化；`--dark/--light` 仅为当次启动覆盖、不落盘；模式 0 下后台每 1.2s 轮询 `AppsUseLightTheme` 自动跟随系统变化。
 - 单实例：`Local\MechrevoNextMmuiMutex` 互斥锁防多开；二次非 minimized 启动通过进程快照 + 窗口标题匹配前置已有实例。
 - 实测：真实鼠标点击「深色」→ `ThemeMode=2` 且背景由 `(245,245,247)` 变为 `(22,22,25)`；重启不带参数自动恢复所选主题；点击「跟随系统」恢复 `ThemeMode=0`。
+
+## 2026-12-30 REA 逆向与 OEM 通道实测（本轮）
+
+### 工具链与产物（均不入库）
+- **REA**：`rea-agents@6.7.0` MCP，通过 `target/re/rea_client.py`（Python MCP 客户端）调用。
+- **Ghidra 版本约束**：REA 6.7.0 只接受 **Ghidra 12.1.4**（12.2 报 `unsupported_version`），安装于 `C:\Programs\ghidra_12.1.4_PUBLIC`；JDK 25 位于 `C:\Programs\Jdk\jdk25.0.5_1`（仅在 REA MCP 的 `env` 里指定 `JAVA_HOME`，不改全局 JDK 21）。
+- **加壳结论**：`GCUService.exe`（15.7 MB）有商业 VM 加壳，方法体全是 11 字节 stub（共享 RVA `0x822288`），只有元数据/常量/部分未加壳 helper 可读。不要反复对它跑全量 Ghidra 反编译（`DecompilerSwitchAnalyzer` 会跑很久且拿不到真逻辑）。
+- **未加壳可反编译组件**（已用 `ilspycmd` 反编译到 `target/re/decompiled/`）：
+  - `SystrayComponent.exe`（托盘）：本机 MQTT 凭证与主题。
+  - `GCUBridge.exe`（桥接服务）：内嵌 **MQTTnet broker**，监听 `13688`；同时用 `UEFI_Firmware.dll` 的 `ReadUefi/WriteUefi` 读写 UEFI 变量缓冲区。
+  - `DefaultTool.exe`：EC 常量定义（`Define/ECSpec.cs`、`RamFan*_ECSpec.cs`）与 `MyECIO/AcpiCtrl.cs`。
+
+### OEM 通信与控制链结论
+1. **MQTT 控制链**：`SystrayComponent` / UWP 前端 ↔ `GCUBridge.exe`（`localhost:13688`，非 TLS，MQTTnet）。凭证（`MQTTDatsService.cs`）：`username="UWPClient_User_10"`, `password="UWPClient_Pwd888881772688_10"`。`GCUBridge` 停止时 13688 不监听（当前已停）。
+2. **EC 底层驱动在 P916F 上不适用**：
+   - `AcpiCtrl.cs` 用 `\\.\ACPIDriver` + IOCTL `0x9C40A488`（ECREAD）/`0x9C40A48C`（ECWRITE）访问 EC 偏移（如电池 `0x7B9=1977`、`0x7D0=2000`），但**本机没有 `ACPIDriver` 设备/驱动**，DSDT 里也没有它依赖的 `ECRR/ECRW/INOU0000` 方法。
+   - `MyEcCtrl.Read/Write` 在本版本多为空 stub（共享 RVA `0x156c6`）。`ADDR_BATTERY_CHARGE_LIMIT_UP/DOWN` 是旧平台通用常量，**不适用 P916F**（与社区结论一致）。
+3. **BIOS 1.15 WMI `OemWMIfun`（WMAA）能力边界**：DSDT 已反编译确认 `MFID=3` 仅支持 `SFID 0x01..0x0C`（Win 锁、Fn 锁、Copilot 锁、Turbo、GPFM/SPFM、键盘背光超时 `KBST=300s`），**没有风扇曲线或电池限充 SFID**（`0x0D/0x0E` 在 DSDT `WMAA` 中无对应 case；`UEFI_Firmware.exe --GetBatteryMode` 实测返回 -8）。
+   - `SPFM` 写会先调 `THMM`（AMD ALIB `0x0C` DPTC 参数）再发 `ECMD 0x94`（Balance）或 `0x95`（Performance）到 EC 命令口。
+4. **电池限充真实通道：ITE IT5571 PMC2（I/O `0x68` 数据、`0x6C` 命令/状态）**：
+   - 位定义：`OBF=bit0 (0x01)`、`IBF=bit1 (0x02)`。
+   - 只读命令：`F1`→`0x6C` + `0x12/0x13/0x14`→`0x68`（读开关状态 / T1 停充阈值 / T2 主动放电上限）；写：`0xF2 val`（T1，0..100）、`0xF3 val`（T2，0..100），`0xF1 0x11` 开启、`0xF1 0x10` 关闭。
+   - 前端 `BatteryProtection/Control` MQTT 报文（前端 `GamingCenter3_Cross.dll` 反汇编确认）：
+     - 查询：`{"Action":"GET"}`；状态主题：`System/BatteryProtection`。
+     - 三档保护模式：`Action` = `0`（Performance/高性能）、`1`（Balanced/均衡）、`2`（Healthy/健康充电），字符串对应 `"Healthy"` / `"Balance"` / `"Performance"`。
+     - 另：`Battery_Commands` 枚举（`BatteryProtection2` 内嵌）：`GET=0, CHARGING_UP_LIMIT=1, CHARGING_DOWN_LIMIT=2, RECOVERY=3, TYPE_C_ADAPTOR_PRIORITY_SWITCH_ON=4, TYPE_C_ADAPTOR_PRIORITY_SWITCH_OFF=5`；`BatteryHealthProtection_Status`：`PERFORMANCEDMODE=0, BALANCEDMODE=1, HEALTHYMODE=2`。
+
+### 本机已验证的无内核驱动新通道：`inpoutx64.sys`（当前 Medium IL 即可访问）
+本机 `C:\Windows\System32\drivers\inpoutx64.sys`（15 KB，`Auto` 启动，`Running`）正在运行。经 REA/Ghidra 反汇编其 IRP 分发函数确认支持以下 IOCTL（设备路径 `\\.\inpoutx64`）：
+
+| IOCTL | 功能 | 输入/输出缓冲 |
+|---|---|---|
+| `0x9C402004` | `inb` 端口读字节 | `uint16 port` → 首字节为读回值 |
+| `0x9C402008` | `outb` 端口写字节 | `uint16 port` + `byte val`（偏移 2） |
+| `0x9C40200C` / `0x10` | 16 位端口读 / 写 | 同上（字宽） |
+| `0x9C402014` / `0x18` | 32 位端口读 / 写 | 同上（双字宽，写值在偏移 4） |
+| `0x9C40201C` | 映射物理内存（只读安全） | 48B 缓冲：偏移 `8`=`len(u64)`、偏移 `16`=`phys(u64)`；返回偏移 `24`=`映射后用户态 VA`、偏移 `0`=`section handle` |
+| `0x9C402020` | 解除物理内存映射 | 偏移 `0`=`section handle`、偏移 `24`=`VA` |
+
+- **H2RAM 实测（只读）**：映射物理 `0xFEEC2300` 长 `0x100`，与 EC XRAM `0x0300..0x03FF` 一一对应：
+  - `FNS0`（`+0x3B` u16）= `6178`、`FNS1`（`+0x3D`）= `6039`，与 `mmd` WMI `fans:[6178,6039]` **完全一致**；`FTVL`（`+0x3F`）= `2` 与 `perf_mode=2` 一致。
+  - `TEMP` 在 `+0xFE`（实测 `55`），电池信息区 `+0x80..0xA0` 为 ACPI 电池状态块。注意 `+0x94` 是 ACPI `RSOL` 不是 SOC。
+  - 此映射**不需要 WMI（非管理员也能做风扇/温度/EC 遥测采集）**，但当前服务仍以 SYSTEM 运行，无权限问题；`inpoutx64` 非本工具安装，卸载 OEM 时需留意是否随之移除。
+- **PMC2 只读实测**：`F1 12`（限充状态）返回 `0x00`、`F1 13`（T1）返回 `0x00`、`F1 14`（T2）返回 `0x00`，`status_after=0x00`，说明本机当前未开启 PMC2 电池限充（`0xF1 0x10` 关闭态读数为 0），读取流程在本机握手成功、无超时、无残留输出字节。
+
+### 风扇曲线现状与待办边界
+- 默认风扇表 JSON（`UserFanTables/DefaultFanTable_*.json`）结构已确认：16 段 `CPU[]/GPU[]`（`UpT`, `DownT`, `Duty`）+ `FanControlRespective` + `CpuTemp_DefaultMaxLevel`/`GpuTemp_DefaultMaxLevel`。
+- 前端 `Fan/Table` 主题存在；`ModeProfile` 的 `FAN.TableName` 引用 `M1T1..M4T5`（对应 `FanTable_Manager1p5`）。
+- **风扇表写入 EC 的 XRAM 基址**（`RamFan1p5_ECSpec`：CPU `UpT` `0xF00=3840`、`DownT` `0xF10=3856`、`Duty` `0xF20=3872`，GPU `0xF30/0xF40/0xF50`，状态/控制字节 `3933/3934/3935`）尚未在本机 XRAM 验证（这些地址超出 H2RAM 的 256B `0x300..0x3FF` 窗口，标准 ACPI EC `0x62/0x66` 的 `0x80` 读命令在本机握手后未返回 OBF，说明 ITE 本机 EC 读接口非标准 16 位地址序列或未开放）。
+- **严格按 AGENTS.md**：未做任何风扇曲线或电池限充写操作。后续如要实现电池限充写（PMC2 `F1 11` / `F2` / `F3`），必须先做快照与限值硬上限（T1/T2 ∈ 20..100 且 T2 ≥ T1）、写后 `F1 13/14` 回读校验、测后恢复原值，并经用户明确授权。
