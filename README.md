@@ -1,8 +1,27 @@
-# MECHREVO (Rust 控制中心替代)
+# MechrevoNext
 
-轻量 Rust 实现，替代 OEM「机械革命控制中心」。**不需要内核驱动**：通过固件 ACPI-WMI 邮箱
+轻量 Rust 实现，替代 OEM「机械革命控制中心」（机械革命星耀 / P916F-STX，BIOS 1.15+）。
+**不需要内核驱动**：通过固件 ACPI-WMI 邮箱
 (`root\WMI` → `OemWMIMethod.OemWMIfun` / WMAA) 读写风扇、性能模式、按键锁、Turbo 等。
-（需 BIOS 1.15+，见 `docs/findings.md`。）
+逆向过程与协议细节见 [`docs/findings.md`](docs/findings.md)。
+
+> A lightweight Rust replacement for the stock MECHREVO control center on the
+> XINGYAO / P916F-STX (BIOS 1.15+): no kernel driver — all fan / performance
+> mode / charge limit / keyboard backlight control goes through the firmware
+> ACPI-WMI mailbox (WMAA). Native Slint UI (software renderer, no WebView2),
+> ~8 MB install, ~19 MB resident in the tray. Docs are in Chinese.
+
+## 界面截图
+
+| 控制 | 自动化 |
+|---|---|
+| ![control](docs/screenshots/control.png) | ![automation](docs/screenshots/automation.png) |
+| 状态 | 历史 |
+| ![status](docs/screenshots/status.png) | ![history](docs/screenshots/history.png) |
+
+顶栏显示项自定义（`显示项` 弹窗）：
+
+![display items](docs/screenshots/display-items.png)
 
 ## 组成
 
@@ -59,15 +78,31 @@ powershell -ExecutionPolicy Bypass -File scripts\install.ps1   # 需管理员
 界面行为：关闭窗口 = 隐藏到托盘（进程继续运行）；只有托盘菜单「退出」才真正结束进程。
 顶栏右侧和托盘菜单均可主动切换主题（跟随系统 / 浅色 / 深色），选择写入 `HKCU\Software\MechrevoNext\ThemeMode`
 持久保存；「跟随系统」模式下会实时响应系统深浅色切换。
+主界面使用「控制 / 自动化 / 状态 / 历史」四个分页，只实例化当前页的卡片，避免长页面在 Slint 软件渲染下滚动掉帧；
+历史柱状图使用模型原位更新，历史页才轮询 `/history`。
 
 ## mmd RPC（127.0.0.1:47321，每行一个 JSON）
 
 ```
-{"cmd":"state"}                                            -> 完整状态快照（fans 固定为 [fan1, fan2] 槽位，读取失败项为 null）
+{"cmd":"state"}                                            -> 完整状态快照（fans 固定为 [fan1, fan2] 槽位；含 battery_health / battery_stats / scene / automation / alerts）
 {"cmd":"set","target":"perf_mode","value":2}               -> 写 + 回读后的完整状态
 {"cmd":"set","target":"win_lock|fn_lock|copilot_lock|turbo","value":0|1}
+{"cmd":"fan_set","mode":"auto|quiet|balanced|performance|manual","pwm":40}
+{"cmd":"battery_set","enabled":true,"lower":80,"upper":95}
+{"cmd":"kb_light_set","level":0|1|2}
+{"cmd":"scene_set","enabled":true,"ac":{"perf_mode":2,"fan_mode":"performance"},"battery":{"perf_mode":1,"fan_mode":"quiet"}}
+{"cmd":"history"}                                          -> 近 10 分钟遥测（每 2 秒 1 条，最多 300 条）+ 最近 50 条告警事件
 {"cmd":"ping"}
 ```
+
+### 界面与自动化功能
+
+- **托盘快捷操作**：托盘右键菜单直接切换性能模式、风扇模式、电池限充（关/60%/80%/90%）、键盘背光与主题；托盘 tooltip 显示当前模式与温度（有告警时优先显示告警）。
+- **场景自动化**：接通电源 / 使用电池切换稳定 4 秒后，自动应用对应的性能模式与风扇预设（默认关闭，可在「场景自动化」卡片开关与修改）。配置持久化在 `C:\ProgramData\MechrevoNext\scenes.json`。
+- **电池健康与充电统计**：`root\WMI` 读取设计容量、满充容量、循环次数与健康度；按实测充放电功率积分得到今日与累计的充电/放电 Wh，持久化在 `battery_stats.json`。
+- **历史记录与告警**：10 分钟温度/风扇/CPU/电池功率历史柱状图；告警规则为高温（≥88°C）、软件风扇模式下风扇停转（<300 RPM）、风扇控制自动回退、限充疑似未生效（达到停止阈值仍 >2 W 充电）；告警事件记录在 `alerts.json` 并写入 `mmd.log`。
+- **分页界面**：控制、自动化、状态、历史四页按需实例化；历史模型原位更新，移除历史轮询对非历史页的干扰。
+- **开发/测试用环境变量**（不设置时行为不变）：`MMD_PORT`、`MMD_DATA_DIR`、`MMD_NO_PM2`（`mmd`）；`MMUI_DAEMON`（`mmui`，例如 `127.0.0.1:47322` 连接隔离测试实例）；`MMUI_INSTANCE_MUTEX`（仅测试用，隔离单实例互斥锁）。
 
 安全与边界规则：
 
@@ -79,3 +114,11 @@ powershell -ExecutionPolicy Bypass -File scripts\install.ps1   # 需管理员
 - `mmd install` 自带失败恢复配置（5s / 10s / 30s 重启，并开启非崩溃失败触发恢复）。
 
 平台研究与实测记录见 [`docs/findings.md`](docs/findings.md)。
+
+## 许可
+
+[MIT](LICENSE) © 2026 张洪正 (Doueen)
+
+仅在机械革命星耀（MECHREVO XINGYAO / P916F-STX，BIOS 1.15+）实机验证；其他机型请先用只读探针
+`mmctl env` / `mmctl state` 确认协议，再使用写操作。
+
