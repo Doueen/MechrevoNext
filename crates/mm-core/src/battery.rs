@@ -1,7 +1,10 @@
 //! Battery charge/discharge power via root\WMI `BatteryStatus`
 //! (ChargeRate / DischargeRate in mW, Voltage in mV).
+//! Static health data comes from `BatteryStaticData`, `BatteryFullChargedCapacity`
+//! and (optionally) `BatteryCycleCount`.
 
 use anyhow::{anyhow, Context, Result};
+use serde::{Deserialize, Serialize};
 use windows::core::BSTR;
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoSetProxyBlanket, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
@@ -16,6 +19,18 @@ use windows::Win32::System::Wmi::{
 
 pub struct BatterySensor {
     services: IWbemServices,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct BatteryHealth {
+    /// Design capacity in mWh (`BatteryStaticData.DesignedCapacity`).
+    pub design_mwh: Option<u32>,
+    /// Current full-charge capacity in mWh (`BatteryFullChargedCapacity`).
+    pub full_charged_mwh: Option<u32>,
+    /// `full_charged_mwh / design_mwh * 100`, one decimal.
+    pub health_pct: Option<f32>,
+    /// Charge cycle count (`BatteryCycleCount.CycleCount`), if exposed.
+    pub cycle_count: Option<u32>,
 }
 
 unsafe fn read_u32_prop(obj: &windows::Win32::System::Wmi::IWbemClassObject, name: &str) -> u32 {
@@ -121,6 +136,70 @@ impl BatterySensor {
             let power_w = (power_w * 10.0).round() / 10.0;
             let voltage_v = ((voltage_mv as f32 / 1000.0) * 100.0).round() / 100.0;
             Ok((power_w, charging, discharging, voltage_v))
+        }
+    }
+
+    unsafe fn first_object(
+        &self,
+        query: &str,
+    ) -> Result<windows::Win32::System::Wmi::IWbemClassObject> {
+        let q = BSTR::from(query);
+        let wql = BSTR::from("WQL");
+        let en = self
+            .services
+            .ExecQuery(&wql, &q, WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None)
+            .with_context(|| format!("ExecQuery({query})"))?;
+        let mut objs: [Option<windows::Win32::System::Wmi::IWbemClassObject>; 1] = [None];
+        let mut returned = 0u32;
+        en.Next(WBEM_INFINITE, &mut objs, &mut returned)
+            .ok()
+            .context("IEnumWbemClassObject::Next")?;
+        objs[0]
+            .take()
+            .ok_or_else(|| anyhow!("no instance for query: {query}"))
+    }
+
+    unsafe fn query_u32_opt(&self, query: &str, prop: &str) -> Option<u32> {
+        let obj = self.first_object(query).ok()?;
+        let v = read_u32_prop(&obj, prop);
+        if v > 0 {
+            Some(v)
+        } else {
+            None
+        }
+    }
+
+    /// Read static battery health counters. Missing classes/properties (e.g.
+    /// `BatteryCycleCount` on older firmware) degrade to `None` per field.
+    pub fn health(&self) -> Result<BatteryHealth> {
+        unsafe {
+            let design_mwh = self.query_u32_opt(
+                "SELECT DesignedCapacity FROM BatteryStaticData",
+                "DesignedCapacity",
+            );
+            let full_charged_mwh = self.query_u32_opt(
+                "SELECT FullChargedCapacity FROM BatteryFullChargedCapacity",
+                "FullChargedCapacity",
+            );
+            let cycle_count = self.query_u32_opt(
+                "SELECT CycleCount FROM BatteryCycleCount",
+                "CycleCount",
+            );
+            if design_mwh.is_none() && full_charged_mwh.is_none() && cycle_count.is_none() {
+                return Err(anyhow!("no battery health data available"));
+            }
+            let health_pct = match (full_charged_mwh, design_mwh) {
+                (Some(full), Some(design)) if design > 0 => {
+                    Some((full as f32 * 1000.0 / design as f32).round() / 10.0)
+                }
+                _ => None,
+            };
+            Ok(BatteryHealth {
+                design_mwh,
+                full_charged_mwh,
+                health_pct,
+                cycle_count,
+            })
         }
     }
 }

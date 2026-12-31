@@ -5,22 +5,22 @@
 export global Tokens {
     in-out property <color> bg: #f5f5f7;
     in-out property <color> card: #ffffff;
-    in-out property <color> card2: #f8f8fb;
-    in-out property <color> line: #e5e5ea;
-    in-out property <color> line2: #efeff4;
+    in-out property <color> card2: #f1f1f6;
+    in-out property <color> line: #e3e3e9;
+    in-out property <color> line2: #e8e8ee;
     in-out property <color> fg: #1d1d1f;
     in-out property <color> fg2: #424248;
-    in-out property <color> muted: #6e6e78;
-    in-out property <color> faint: #9898a4;
+    in-out property <color> muted: #5f5f69;
+    in-out property <color> faint: #6f6f7a;
     in-out property <color> accent: #5b4bf0;
-    in-out property <color> accent_soft: #eeedfd;
     in-out property <color> accent_fg: #ffffff;
     in-out property <color> pill: #f0f0f4;
-    in-out property <color> pill_hover: #e8e8ef;
-    in-out property <color> seg_track: #ececf1;
+    in-out property <color> pill_hover: #e4e4ec;
+    in-out property <color> seg_track: #e4e4ec;
     in-out property <color> seg_thumb: #ffffff;
-    in-out property <color> seg_edge: #dcdce4;
-    in-out property <color> green: #15803d;
+    in-out property <color> seg_edge: #d0d0da;
+    in-out property <color> switch_off: #c9c9d5;
+    in-out property <color> green: #117535;
     in-out property <color> green_bg: #e4f5ea;
     in-out property <color> red: #c62828;
     in-out property <color> red_bg: #fdeaea;
@@ -30,17 +30,60 @@ export global Tokens {
 component StatusPill inherits Rectangle {
     in property <string> text;
     in property <bool> ok: true;
-    property <color> fg_c: root.ok ? Tokens.green : Tokens.red;
+    in property <bool> neutral: false;
+    in property <int> battery: -1;
+    in property <bool> ac: false;
+    property <color> fg_c: root.neutral ? Tokens.fg2 : (root.ok ? Tokens.green : Tokens.red);
     height: 24px;
-    width: 132px;
+    width: 112px;
     border-radius: 12px;
-    background: root.ok ? Tokens.green_bg : Tokens.red_bg;
+    background: root.neutral ? Tokens.pill : (root.ok ? Tokens.green_bg : Tokens.red_bg);
     HorizontalLayout {
         padding-left: 10px;
         padding-right: 10px;
         spacing: 6px;
         alignment: center;
-        Rectangle {
+        if root.battery >= 0 : Rectangle {
+            width: 21px;
+            height: 16px;
+            y: (parent.height - 16px) / 2;
+            background: transparent;
+            Rectangle {
+                x: 0px;
+                y: 2.6px;
+                width: 18px;
+                height: 10.8px;
+                border-radius: 2.6px;
+                border-width: 1.3px;
+                border-color: root.fg_c;
+                background: transparent;
+            }
+            if !root.ac : Rectangle {
+                x: 1.8px;
+                y: 4.4px;
+                width: max(1px, 14.4px * clamp(root.battery, 0, 100) / 100);
+                height: 7.2px;
+                border-radius: 1px;
+                background: root.fg_c;
+            }
+            if root.ac : Image {
+                x: 3.6px;
+                y: 1.1px;
+                width: 10.8px;
+                height: 13.8px;
+                source: @image-url("bolt.png");
+                colorize: Tokens.accent;
+            }
+            Rectangle {
+                x: 18.8px;
+                y: 6.4px;
+                width: 1.8px;
+                height: 3.2px;
+                border-radius: 0.9px;
+                background: root.fg_c;
+            }
+        }
+        if root.battery < 0 : Rectangle {
             width: 6px;
             height: 6px;
             y: (parent.height - 6px) / 2;
@@ -53,7 +96,359 @@ component StatusPill inherits Rectangle {
             font-weight: 500;
             color: root.fg_c;
             vertical-alignment: center;
+            overflow: elide;
         }
+    }
+}
+
+component HeaderStat inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <string> unit;
+    in property <bool> show_dot: false;
+    in property <color> dot_color: Tokens.green;
+    height: 20px;
+    spacing: 4px;
+    alignment: center;
+    if root.show_dot : Rectangle {
+        width: 6px;
+        height: 6px;
+        border-radius: 3px;
+        background: root.dot_color;
+    }
+    Text {
+        text: root.label;
+        font-size: 11.5px;
+        color: Tokens.muted;
+        vertical-alignment: center;
+    }
+    Text {
+        text: root.value;
+        font-size: 13.5px;
+        font-weight: 600;
+        color: Tokens.fg;
+        vertical-alignment: center;
+    }
+    Text {
+        text: root.unit;
+        font-size: 11px;
+        font-weight: 500;
+        color: Tokens.muted;
+        vertical-alignment: center;
+    }
+}
+
+component IconStat inherits HorizontalLayout {
+    in property <image> icon;
+    in property <string> value;
+    in property <string> unit;
+    in property <color> icon_color: Tokens.muted;
+    height: 20px;
+    spacing: 4px;
+    alignment: center;
+    Image {
+        width: 15px;
+        height: 15px;
+        y: (parent.height - 15px) / 2;
+        source: root.icon;
+        colorize: root.icon_color;
+    }
+    Text {
+        text: root.value;
+        font-size: 13.5px;
+        font-weight: 600;
+        color: Tokens.fg;
+        vertical-alignment: center;
+    }
+    Text {
+        text: root.unit;
+        font-size: 11px;
+        font-weight: 500;
+        color: Tokens.muted;
+        vertical-alignment: center;
+    }
+}
+
+component HeaderSep inherits Rectangle {
+    in property <color> sep_color: Tokens.line;
+    width: 1px;
+    height: 20px;
+    background: transparent;
+    Rectangle {
+        y: 3px;
+        width: 1px;
+        height: 14px;
+        background: root.sep_color;
+    }
+}
+
+component KpiCapsule inherits Rectangle {
+    in property <length> box_w: 120px;
+    in property <bool> show_temp: true;
+    in property <bool> show_fan1: true;
+    in property <bool> show_fan2: false;
+    in property <bool> show_battery: false;
+    in property <string> temp_text;
+    in property <string> temp_unit;
+    in property <string> temp_hint;
+    in property <string> fan1_num;
+    in property <string> fan2_num;
+    in property <string> battery_text;
+    visible: root.show_temp || root.show_fan1 || root.show_fan2 || root.show_battery;
+    width: root.box_w;
+    height: 30px;
+    border-radius: 15px;
+    background: Tokens.seg_track;
+    drop-shadow-blur: 10px;
+    drop-shadow-offset-y: 2px;
+    drop-shadow-color: #00000016;
+    horizontal-stretch: 0;
+    HorizontalLayout {
+        width: root.width;
+        y: 5px;
+        height: 20px;
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 8px;
+        alignment: start;
+        if root.show_temp : HeaderStat {
+            show_dot: root.temp_hint != "" && root.temp_hint != "正常";
+            dot_color: Tokens.red;
+            label: "核心温度";
+            value: root.temp_text;
+            unit: root.temp_unit;
+        }
+        if root.show_fan1 && root.show_temp : HeaderSep { sep_color: Tokens.seg_edge; }
+        if root.show_fan1 : HeaderStat {
+            label: "风扇 1";
+            value: root.fan1_num;
+            unit: root.fan1_num != "—" ? "RPM" : "";
+        }
+        if root.show_fan2 && (root.show_temp || root.show_fan1) : HeaderSep { sep_color: Tokens.seg_edge; }
+        if root.show_fan2 : HeaderStat {
+            label: "风扇 2";
+            value: root.fan2_num;
+            unit: root.fan2_num != "—" ? "RPM" : "";
+        }
+        if root.show_battery && (root.show_temp || root.show_fan1 || root.show_fan2) : HeaderSep { sep_color: Tokens.seg_edge; }
+        if root.show_battery : HeaderStat {
+            label: "电池电量";
+            value: root.battery_text;
+            unit: root.battery_text != "—" ? "%" : "";
+        }
+    }
+}
+
+component KpiIcons inherits Rectangle {
+    in property <length> box_w: 120px;
+    in property <bool> show_temp: true;
+    in property <bool> show_fan1: true;
+    in property <bool> show_fan2: false;
+    in property <bool> show_battery: false;
+    in property <string> temp_text;
+    in property <string> temp_unit;
+    in property <string> temp_hint;
+    in property <string> fan1_num;
+    in property <string> fan2_num;
+    in property <string> battery_text;
+    visible: root.show_temp || root.show_fan1 || root.show_fan2 || root.show_battery;
+    width: root.box_w;
+    height: 30px;
+    border-radius: 15px;
+    background: Tokens.seg_track;
+    drop-shadow-blur: 10px;
+    drop-shadow-offset-y: 2px;
+    drop-shadow-color: #00000016;
+    horizontal-stretch: 0;
+    HorizontalLayout {
+        width: root.width;
+        y: 5px;
+        height: 20px;
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 8px;
+        alignment: start;
+        if root.show_temp : IconStat {
+            icon: @image-url("icon-temp.png");
+            icon_color: root.temp_hint != "" && root.temp_hint != "正常" ? Tokens.red : Tokens.muted;
+            value: root.temp_text;
+            unit: root.temp_unit;
+        }
+        if root.show_fan1 && root.show_temp : HeaderSep { }
+        if root.show_fan1 : IconStat {
+            icon: @image-url("icon-fan.png");
+            value: root.fan1_num;
+            unit: root.fan1_num != "—" ? "RPM" : "";
+        }
+        if root.show_fan2 && (root.show_temp || root.show_fan1) : HeaderSep { }
+        if root.show_fan2 : IconStat {
+            icon: @image-url("icon-fan.png");
+            value: root.fan2_num;
+            unit: root.fan2_num != "—" ? "RPM" : "";
+        }
+        if root.show_battery && (root.show_temp || root.show_fan1 || root.show_fan2) : HeaderSep { }
+        if root.show_battery : IconStat {
+            icon: @image-url("icon-battery.png");
+            value: root.battery_text;
+            unit: root.battery_text != "—" ? "%" : "";
+        }
+    }
+}
+
+component SysCapsule inherits Rectangle {
+    in property <length> box_w: 120px;
+    in property <bool> show_cpu: false;
+    in property <bool> show_mem: false;
+    in property <bool> show_power: false;
+    in property <bool> show_display: false;
+    in property <string> cpu_text;
+    in property <string> cpu_unit;
+    in property <string> mem_text;
+    in property <string> mem_unit;
+    in property <string> power_text;
+    in property <string> power_unit;
+    in property <string> disp_text;
+    in property <string> disp_unit;
+    visible: root.show_cpu || root.show_mem || root.show_power || root.show_display;
+    width: root.box_w;
+    height: 30px;
+    border-radius: 15px;
+    background: Tokens.seg_track;
+    drop-shadow-blur: 10px;
+    drop-shadow-offset-y: 2px;
+    drop-shadow-color: #00000016;
+    horizontal-stretch: 0;
+    HorizontalLayout {
+        width: root.width;
+        y: 5px;
+        height: 20px;
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 8px;
+        alignment: start;
+        if root.show_cpu : HeaderStat {
+            label: "CPU";
+            value: root.cpu_text;
+            unit: root.cpu_unit;
+        }
+        if root.show_mem && root.show_cpu : HeaderSep { sep_color: Tokens.seg_edge; }
+        if root.show_mem : HeaderStat {
+            label: "内存";
+            value: root.mem_text;
+            unit: root.mem_unit;
+        }
+        if root.show_power && (root.show_cpu || root.show_mem) : HeaderSep { sep_color: Tokens.seg_edge; }
+        if root.show_power : HeaderStat {
+            label: "功耗";
+            value: root.power_text;
+            unit: root.power_unit;
+        }
+        if root.show_display && (root.show_cpu || root.show_mem || root.show_power) : HeaderSep { sep_color: Tokens.seg_edge; }
+        if root.show_display : HeaderStat {
+            label: "显示";
+            value: root.disp_text;
+            unit: root.disp_unit;
+        }
+    }
+}
+
+component SysIcons inherits Rectangle {
+    in property <length> box_w: 120px;
+    in property <bool> show_cpu: false;
+    in property <bool> show_mem: false;
+    in property <bool> show_power: false;
+    in property <bool> show_display: false;
+    in property <string> cpu_text;
+    in property <string> cpu_unit;
+    in property <string> mem_text;
+    in property <string> mem_unit;
+    in property <string> power_text;
+    in property <string> power_unit;
+    in property <string> disp_text;
+    in property <string> disp_unit;
+    visible: root.show_cpu || root.show_mem || root.show_power || root.show_display;
+    width: root.box_w;
+    height: 30px;
+    border-radius: 15px;
+    background: Tokens.seg_track;
+    drop-shadow-blur: 10px;
+    drop-shadow-offset-y: 2px;
+    drop-shadow-color: #00000016;
+    horizontal-stretch: 0;
+    HorizontalLayout {
+        width: root.width;
+        y: 5px;
+        height: 20px;
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 8px;
+        alignment: start;
+        if root.show_cpu : IconStat {
+            icon: @image-url("icon-cpu.png");
+            value: root.cpu_text;
+            unit: root.cpu_unit;
+        }
+        if root.show_mem && root.show_cpu : HeaderSep { }
+        if root.show_mem : IconStat {
+            icon: @image-url("icon-mem.png");
+            value: root.mem_text;
+            unit: root.mem_unit;
+        }
+        if root.show_power && (root.show_cpu || root.show_mem) : HeaderSep { }
+        if root.show_power : IconStat {
+            icon: @image-url("icon-power.png");
+            value: root.power_text;
+            unit: root.power_unit;
+        }
+        if root.show_display && (root.show_cpu || root.show_mem || root.show_power) : HeaderSep { }
+        if root.show_display : IconStat {
+            icon: @image-url("icon-display.png");
+            value: root.disp_text;
+            unit: root.disp_unit;
+        }
+    }
+}
+
+component CheckRow inherits Rectangle {
+    in property <string> label;
+    in property <bool> checked: true;
+    callback toggled();
+    height: 30px;
+    border-radius: 8px;
+    background: row_touch.has-hover ? Tokens.pill : transparent;
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 9px;
+        alignment: start;
+        Rectangle {
+            width: 16px;
+            height: 16px;
+            y: 7px;
+            border-radius: 5px;
+            background: root.checked ? Tokens.accent : transparent;
+            border-width: 1.25px;
+            border-color: root.checked ? Tokens.accent : Tokens.seg_edge;
+            Text {
+                visible: root.checked;
+                text: "✓";
+                font-size: 10px;
+                font-weight: 700;
+                color: Tokens.accent_fg;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        Text {
+            text: root.label;
+            font-size: 12.5px;
+            color: Tokens.fg;
+            vertical-alignment: center;
+        }
+    }
+    row_touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
     }
 }
 
@@ -62,8 +457,8 @@ component SectionHeader inherits HorizontalLayout {
     in property <string> hint;
     height: 22px;
     spacing: 10px;
-    padding-left: 4px;
-    padding-right: 4px;
+    padding-left: 0px;
+    padding-right: 0px;
     Text {
         text: root.title;
         font-size: 12px;
@@ -81,6 +476,7 @@ component SectionHeader inherits HorizontalLayout {
         color: Tokens.faint;
         horizontal-alignment: right;
         vertical-alignment: center;
+        overflow: elide;
     }
 }
 
@@ -89,10 +485,12 @@ component MetricCell inherits Rectangle {
     in property <string> value;
     in property <string> unit;
     in property <string> sub;
+    in property <bool> emphasis: false;
     height: 78px;
     horizontal-stretch: 1;
     background: transparent;
     VerticalLayout {
+        width: 100%;
         alignment: center;
         padding-left: 18px;
         padding-right: 16px;
@@ -104,16 +502,18 @@ component MetricCell inherits Rectangle {
             color: Tokens.muted;
         }
         HorizontalLayout {
+            width: 100%;
             alignment: start;
             spacing: 5px;
             padding-top: 2px;
             padding-bottom: 2px;
             Text {
                 text: root.value;
-                font-size: 26px;
+                font-size: root.emphasis ? 28px : 22px;
                 font-weight: 600;
                 color: Tokens.fg;
                 vertical-alignment: center;
+                overflow: elide;
             }
             Text {
                 text: root.unit;
@@ -127,6 +527,548 @@ component MetricCell inherits Rectangle {
             text: root.sub;
             font-size: 11.5px;
             color: Tokens.faint;
+            overflow: elide;
+        }
+    }
+}
+
+component StatTile inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    in property <string> unit;
+    in property <string> sub;
+    in property <bool> show_tag: false;
+    in property <string> tag;
+    in property <color> tag_bg: Tokens.green_bg;
+    in property <color> tag_fg: Tokens.green;
+    in property <length> tag_w: 46px;
+    in property <bool> show_dot: false;
+    in property <color> dot_color: Tokens.green;
+    in property <float> ratio: -1.0;
+    border-radius: 14px;
+    background: Tokens.card;
+    border-width: 1px;
+    border-color: Tokens.line;
+    clip: true;
+    VerticalLayout {
+        width: 100%;
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-top: 12px;
+        padding-bottom: 10px;
+        spacing: 4px;
+        alignment: start;
+        HorizontalLayout {
+            width: 100%;
+            height: 16px;
+            spacing: 6px;
+            alignment: space-between;
+            Text {
+                text: root.label;
+                font-size: 12px;
+                font-weight: 500;
+                color: Tokens.muted;
+                vertical-alignment: center;
+            }
+            if root.show_dot : Rectangle {
+                width: 7px;
+                height: 7px;
+                border-radius: 4px;
+                background: root.dot_color;
+            }
+            if root.show_tag : Rectangle {
+                width: root.tag_w;
+                height: 18px;
+                border-radius: 9px;
+                background: root.tag_bg;
+                Text {
+                    text: root.tag;
+                    font-size: 10.5px;
+                    font-weight: 600;
+                    color: root.tag_fg;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+        HorizontalLayout {
+            width: 100%;
+            alignment: start;
+            spacing: 4px;
+            Text {
+                text: root.value;
+                font-size: 26px;
+                font-weight: 600;
+                color: Tokens.fg;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Text {
+                text: root.unit;
+                font-size: 12px;
+                font-weight: 500;
+                color: Tokens.muted;
+                vertical-alignment: bottom;
+            }
+        }
+        Text {
+            width: 100%;
+            text: root.sub;
+            font-size: 11.5px;
+            color: Tokens.faint;
+            overflow: elide;
+        }
+        if root.ratio >= 0.0 : Rectangle {
+            height: 4px;
+            border-radius: 2px;
+            background: Tokens.seg_track;
+            Rectangle {
+                width: max(2px, parent.width * clamp(root.ratio, 0.0, 1.0));
+                height: 100%;
+                border-radius: 2px;
+                background: Tokens.green;
+            }
+        }
+        if root.ratio < 0.0 : Rectangle {
+            height: 4px;
+            background: transparent;
+        }
+    }
+}
+
+component DualFanCard inherits Rectangle {
+    in property <string> fan1_num;
+    in property <string> fan2_num;
+    in property <string> mode_label;
+    border-radius: 14px;
+    background: Tokens.card;
+    border-width: 1px;
+    border-color: Tokens.line;
+    clip: true;
+    VerticalLayout {
+        width: 100%;
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-top: 12px;
+        padding-bottom: 10px;
+        spacing: 7px;
+        HorizontalLayout {
+            width: 100%;
+            height: 18px;
+            spacing: 6px;
+            alignment: space-between;
+            Text {
+                text: "风扇转速";
+                font-size: 12px;
+                font-weight: 500;
+                color: Tokens.muted;
+                vertical-alignment: center;
+            }
+            Rectangle {
+                width: 70px;
+                height: 18px;
+                border-radius: 9px;
+                background: Tokens.pill;
+                Text {
+                    text: root.mode_label;
+                    font-size: 10.5px;
+                    font-weight: 600;
+                    color: Tokens.fg2;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+        HorizontalLayout {
+            width: 100%;
+            horizontal-stretch: 1;
+            spacing: 9px;
+            alignment: center;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 1px;
+                Text {
+                    text: "风扇 1";
+                    font-size: 10.5px;
+                    color: Tokens.faint;
+                }
+                HorizontalLayout {
+                    height: 28px;
+                    spacing: 3px;
+                    alignment: start;
+                    Text {
+                        text: root.fan1_num;
+                        font-size: 21px;
+                        font-weight: 600;
+                        color: Tokens.fg;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: root.fan1_num != "—" ? "RPM" : "";
+                        font-size: 9.5px;
+                        font-weight: 500;
+                        color: Tokens.muted;
+                        vertical-alignment: bottom;
+                    }
+                }
+            }
+            Rectangle { width: 1px; height: 42px; background: Tokens.line2; }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 1px;
+                Text {
+                    text: "风扇 2";
+                    font-size: 10.5px;
+                    color: Tokens.faint;
+                }
+                HorizontalLayout {
+                    height: 28px;
+                    spacing: 3px;
+                    alignment: start;
+                    Text {
+                        text: root.fan2_num;
+                        font-size: 21px;
+                        font-weight: 600;
+                        color: Tokens.fg;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: root.fan2_num != "—" ? "RPM" : "";
+                        font-size: 9.5px;
+                        font-weight: 500;
+                        color: Tokens.muted;
+                        vertical-alignment: bottom;
+                    }
+                }
+            }
+        }
+    }
+}
+
+component CompactMetric inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    in property <string> unit;
+    in property <string> sub;
+    in property <float> ratio: -1.0;
+    background: transparent;
+    VerticalLayout {
+        width: 100%;
+        padding-left: 18px;
+        padding-right: 14px;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 3px;
+        alignment: start;
+        Text {
+            text: root.label;
+            font-size: 12px;
+            color: Tokens.muted;
+        }
+        HorizontalLayout {
+            width: 100%;
+            alignment: start;
+            spacing: 4px;
+            Text {
+                text: root.value;
+                font-size: 19px;
+                font-weight: 600;
+                color: Tokens.fg;
+                vertical-alignment: center;
+            }
+            Text {
+                text: root.unit;
+                font-size: 11.5px;
+                font-weight: 500;
+                color: Tokens.muted;
+                vertical-alignment: bottom;
+            }
+        }
+        if root.ratio >= 0.0 : Rectangle {
+            height: 4px;
+            border-radius: 2px;
+            background: Tokens.seg_track;
+            Rectangle {
+                width: max(2px, parent.width * clamp(root.ratio, 0.0, 1.0));
+                height: 100%;
+                border-radius: 2px;
+                background: Tokens.accent;
+            }
+        }
+        if root.ratio < 0.0 : Rectangle {
+            height: 4px;
+            background: transparent;
+        }
+        Text {
+            width: 100%;
+            text: root.sub;
+            font-size: 11.5px;
+            color: Tokens.faint;
+            overflow: elide;
+        }
+    }
+}
+
+component EnergyValue inherits Rectangle {
+    in property <string> value;
+    in property <string> unit;
+    background: transparent;
+    HorizontalLayout {
+        width: 100%;
+        height: 100%;
+        alignment: end;
+        spacing: 3px;
+        Text {
+            text: root.value;
+            font-size: 13px;
+            font-weight: 600;
+            color: Tokens.fg;
+            vertical-alignment: center;
+        }
+        Text {
+            text: root.unit;
+            font-size: 11px;
+            font-weight: 500;
+            color: Tokens.muted;
+            vertical-alignment: bottom;
+        }
+    }
+}
+
+component EnergyCompactLine inherits Rectangle {
+    in property <string> label;
+    in property <string> charge;
+    in property <string> discharge;
+    height: 20px;
+    background: transparent;
+    property <length> vw: max(1px, (root.width - 48px) / 2);
+    Text {
+        x: 0px;
+        width: 40px;
+        height: parent.height;
+        text: root.label;
+        font-size: 10.5px;
+        color: Tokens.faint;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    EnergyValue {
+        x: 44px;
+        width: root.vw;
+        height: parent.height;
+        value: root.charge;
+        unit: root.charge != "—" ? "Wh" : "";
+    }
+    EnergyValue {
+        x: 46px + root.vw;
+        width: root.vw;
+        height: parent.height;
+        value: root.discharge;
+        unit: root.discharge != "—" ? "Wh" : "";
+    }
+}
+
+component BatterySummaryCard inherits Rectangle {
+    in property <string> health_text;
+    in property <float> health_ratio: -1.0;
+    in property <string> today_charge;
+    in property <string> today_discharge;
+    in property <string> total_charge;
+    in property <string> total_discharge;
+    in property <bool> ac_online;
+    in property <string> limit_short;
+    in property <string> power_text;
+    in property <string> power_unit;
+    in property <string> power_sub;
+    in property <bool> details_open;
+    callback toggle_details();
+    height: 96px;
+    border-radius: 14px;
+    background: Tokens.card;
+    border-width: 1px;
+    border-color: Tokens.line;
+    clip: true;
+    HorizontalLayout {
+        width: 100%;
+        padding-left: 16px;
+        padding-right: 12px;
+        spacing: 12px;
+        alignment: start;
+        VerticalLayout {
+            width: 150px;
+            spacing: 4px;
+            alignment: center;
+            HorizontalLayout {
+                height: 30px;
+                spacing: 6px;
+                alignment: start;
+                Text {
+                    text: "健康度";
+                    font-size: 11.5px;
+                    color: Tokens.muted;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: root.health_text + (root.health_text != "—" ? "%" : "");
+                    font-size: 22px;
+                    font-weight: 600;
+                    color: Tokens.fg;
+                    vertical-alignment: center;
+                }
+            }
+            Rectangle {
+                height: 4px;
+                border-radius: 2px;
+                background: Tokens.seg_track;
+                Rectangle {
+                    visible: root.health_ratio >= 0.0;
+                    width: max(2px, parent.width * clamp(root.health_ratio, 0.0, 1.0));
+                    height: 100%;
+                    border-radius: 2px;
+                    background: Tokens.accent;
+                }
+            }
+            Text {
+                text: "满充容量 / 设计容量";
+                font-size: 10.5px;
+                color: Tokens.faint;
+            }
+        }
+        Rectangle { width: 1px; height: 54px; background: Tokens.line2; }
+        VerticalLayout {
+            width: max(188px, root.width - 466px);
+            spacing: 1px;
+            alignment: center;
+            ehead := Rectangle {
+                width: 100%;
+                height: 14px;
+                background: transparent;
+                property <length> vw: max(1px, (parent.width - 48px) / 2);
+                Text {
+                    x: 44px;
+                    width: ehead.vw;
+                    height: parent.height;
+                    text: "充电";
+                    font-size: 10px;
+                    color: Tokens.faint;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                }
+                Text {
+                    x: 46px + ehead.vw;
+                    width: ehead.vw;
+                    height: parent.height;
+                    text: "放电";
+                    font-size: 10px;
+                    color: Tokens.faint;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                }
+            }
+            EnergyCompactLine {
+                width: 100%;
+                height: 20px;
+                label: "今日";
+                charge: root.today_charge;
+                discharge: root.today_discharge;
+            }
+            EnergyCompactLine {
+                width: 100%;
+                height: 20px;
+                label: "累计";
+                charge: root.total_charge;
+                discharge: root.total_discharge;
+            }
+        }
+        Rectangle { width: 1px; height: 54px; background: Tokens.line2; }
+        VerticalLayout {
+            width: 148px;
+            spacing: 2px;
+            alignment: center;
+            HorizontalLayout {
+                width: 100%;
+                height: 18px;
+                spacing: 4px;
+                alignment: start;
+                Rectangle {
+                    width: 56px;
+                    height: 18px;
+                    border-radius: 9px;
+                    background: root.ac_online ? Tokens.green_bg : Tokens.pill;
+                    Text {
+                        text: root.ac_online ? "接电中" : "电池供电";
+                        font-size: 10px;
+                        font-weight: 600;
+                        color: root.ac_online ? Tokens.green : Tokens.fg2;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+                if root.limit_short != "" : Rectangle {
+                    width: 52px;
+                    height: 18px;
+                    border-radius: 9px;
+                    background: Tokens.pill;
+                    Text {
+                        text: root.limit_short;
+                        font-size: 10px;
+                        font-weight: 600;
+                        color: Tokens.fg2;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
+            HorizontalLayout {
+                width: 100%;
+                height: 20px;
+                spacing: 3px;
+                alignment: start;
+                Text {
+                    text: root.power_text;
+                    font-size: 13px;
+                    font-weight: 600;
+                    color: Tokens.fg;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: root.power_unit;
+                    font-size: 10.5px;
+                    color: Tokens.muted;
+                    vertical-alignment: bottom;
+                }
+            }
+            Text {
+                width: 100%;
+                text: root.power_sub;
+                font-size: 10px;
+                color: Tokens.faint;
+                wrap: word-wrap;
+                max-lines: 2;
+                overflow: elide;
+            }
+        }
+        Rectangle {
+            width: 78px;
+            height: 30px;
+            border-radius: 9px;
+            background: exp_touch.has-hover ? Tokens.pill_hover : Tokens.pill;
+            Text {
+                text: root.details_open ? "收起明细 ⌃" : "展开明细 ⌄";
+                font-size: 11px;
+                font-weight: 600;
+                color: Tokens.fg2;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            exp_touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.toggle_details(); }
+            }
         }
     }
 }
@@ -138,9 +1080,10 @@ component SwitchRow inherits Rectangle {
     in property <bool> ready: true;
     in property <bool> show_divider: true;
     callback toggled();
-    height: root.hint != "" ? 50px : 44px;
-    background: touch.has-hover ? Tokens.pill : transparent;
+    height: root.hint != "" ? 46px : 40px;
+    background: (root.ready && touch.has-hover) ? Tokens.pill : transparent;
     border-radius: 0px;
+    opacity: root.ready ? 1 : 0.45;
 
     HorizontalLayout {
         padding-left: 18px;
@@ -159,6 +1102,8 @@ component SwitchRow inherits Rectangle {
                 text: root.hint;
                 font-size: 11px;
                 color: Tokens.muted;
+                wrap: word-wrap;
+                max-lines: 2;
             }
         }
         Rectangle { width: 1px; }
@@ -167,7 +1112,7 @@ component SwitchRow inherits Rectangle {
             height: 22px;
             y: (parent.height - 22px) / 2;
             border-radius: 11px;
-            background: root.checked ? Tokens.accent : Tokens.seg_track;
+            background: root.checked ? Tokens.accent : Tokens.switch_off;
             animate background { duration: 200ms; easing: ease-in-out; }
             Rectangle {
                 x: root.checked ? 18px : 2px;
@@ -185,6 +1130,7 @@ component SwitchRow inherits Rectangle {
     }
 
     touch := TouchArea {
+        mouse-cursor: root.ready ? pointer : default;
         clicked => {
             if (root.ready) { root.toggled(); }
         }
@@ -203,16 +1149,16 @@ component ThemeSwitcher inherits Rectangle {
     in property <int> mode: 0;
     callback selected(int);
     width: 186px;
-    height: 28px;
-    border-radius: 8px;
+    height: 30px;
+    border-radius: 9px;
     background: Tokens.seg_track;
     Rectangle {
         x: 2px + root.mode * 61px;
         y: 2px;
         width: 60px;
-        height: 24px;
+        height: 26px;
         border-radius: 6px;
-        background: Tokens.card;
+        background: Tokens.seg_thumb;
         border-width: 1px;
         border-color: Tokens.seg_edge;
         animate x { duration: 180ms; easing: ease-in-out; }
@@ -224,6 +1170,11 @@ component ThemeSwitcher inherits Rectangle {
         for label[i] in ["跟随", "浅色", "深色"] : Rectangle {
             width: 60px;
             background: transparent;
+            Rectangle {
+                visible: hover.has-hover && root.mode != i;
+                background: Tokens.pill;
+                border-radius: 6px;
+            }
             Text {
                 text: label;
                 font-size: 11.5px;
@@ -232,11 +1183,33 @@ component ThemeSwitcher inherits Rectangle {
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
-            TouchArea {
-                mouse-cursor: default;
+            hover := TouchArea {
+                mouse-cursor: pointer;
                 clicked => { root.selected(i); }
             }
         }
+    }
+}
+
+component HeaderControls inherits HorizontalLayout {
+    in property <bool> wmi_ok;
+    in property <string> wmi_text;
+    in property <int> theme_mode;
+    callback set_theme(int);
+    height: 30px;
+    spacing: 8px;
+    alignment: center;
+    horizontal-stretch: 0;
+    if !root.wmi_ok : StatusPill {
+        y: (parent.height - 24px) / 2;
+        text: root.wmi_text;
+        ok: false;
+    }
+    Rectangle { width: 6px; }
+    ThemeSwitcher {
+        y: (parent.height - 30px) / 2;
+        mode: root.theme_mode;
+        selected(m) => { root.set_theme(m); }
     }
 }
 
@@ -244,11 +1217,13 @@ component SegChoice inherits Rectangle {
     in property <[string]> items;
     in property <int> active: 0;
     in property <length> item_w: 64px;
+    in property <bool> enabled: true;
     callback picked(int);
     width: root.items.length * root.item_w + 4px;
     height: 30px;
     border-radius: 8px;
     background: Tokens.seg_track;
+    opacity: root.enabled ? 1 : 0.5;
     property <length> inner-w: root.width - 4px;
     Rectangle {
         visible: root.active >= 0;
@@ -267,6 +1242,11 @@ component SegChoice inherits Rectangle {
         for label[i] in root.items : Rectangle {
             width: root.item_w;
             background: transparent;
+            Rectangle {
+                visible: touch.has-hover && root.enabled && root.active != i;
+                background: Tokens.pill;
+                border-radius: 6px;
+            }
             Text {
                 text: label;
                 font-size: 11.5px;
@@ -275,9 +1255,150 @@ component SegChoice inherits Rectangle {
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
-            TouchArea {
-                mouse-cursor: default;
+            touch := TouchArea {
+                mouse-cursor: root.enabled ? pointer : default;
+                clicked => {
+                    if (root.enabled) { root.picked(i); }
+                }
+            }
+        }
+    }
+}
+
+component TabBar inherits Rectangle {
+    in property <[string]> items;
+    in property <int> active: 0;
+    callback picked(int);
+    height: 38px;
+    background: transparent;
+    HorizontalLayout {
+        spacing: 0px;
+        for label[i] in root.items : Rectangle {
+            horizontal-stretch: 1;
+            background: touch.has-hover && root.active != i ? Tokens.pill : transparent;
+            border-radius: 8px;
+            Text {
+                text: label;
+                font-size: 13px;
+                font-weight: root.active == i ? 600 : 500;
+                color: root.active == i ? Tokens.accent : Tokens.muted;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            Rectangle {
+                visible: root.active == i;
+                x: parent.width / 4;
+                width: parent.width / 2;
+                height: 2px;
+                y: parent.height - 2px;
+                border-radius: 1px;
+                background: Tokens.accent;
+            }
+            touch := TouchArea {
+                mouse-cursor: pointer;
                 clicked => { root.picked(i); }
+            }
+        }
+    }
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Tokens.line;
+    }
+}
+
+component PwmSlider inherits Rectangle {
+    in property <bool> enabled: true;
+    in property <int> value: 50;
+    callback preview(int);
+    callback commit(int);
+    height: 26px;
+    property <length> track_w: root.width - 18px;
+    property <float> ratio: clamp((root.value - 10) / 90.0, 0.0, 1.0);
+    Rectangle {
+        x: 9px;
+        y: (parent.height - 6px) / 2;
+        width: parent.width - 18px;
+        height: 6px;
+        border-radius: 3px;
+        background: Tokens.seg_track;
+    }
+    Rectangle {
+        x: 9px;
+        y: (parent.height - 6px) / 2;
+        width: max(0px, root.track_w * root.ratio);
+        height: 6px;
+        border-radius: 3px;
+        background: root.enabled ? Tokens.accent : Tokens.seg_edge;
+    }
+    Rectangle {
+        x: 9px + root.track_w * root.ratio - 8px;
+        y: (parent.height - 16px) / 2;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        background: Tokens.knob;
+        border-width: 1px;
+        border-color: root.enabled ? Tokens.accent : Tokens.seg_edge;
+        drop-shadow-blur: 2px;
+        drop-shadow-offset-y: 1px;
+        drop-shadow-color: #00000030;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        pointer-event(event) => {
+            if (event.button != PointerEventButton.left) { return; }
+            let span = max(1px, root.width - 18px);
+            let r = clamp((touch.mouse-x - 9px) / span, 0.0, 1.0);
+            let v = round(10 + r * 90);
+            if (event.kind == PointerEventKind.down || event.kind == PointerEventKind.move) {
+                root.preview(v);
+            }
+            if (event.kind == PointerEventKind.up) {
+                root.preview(v);
+                root.commit(v);
+            }
+        }
+    }
+}
+
+component PwmNumber inherits Rectangle {
+    in property <bool> enabled: true;
+    in-out property <string> text: "50";
+    callback edited(string);
+    callback committed(int);
+    width: 66px;
+    height: 28px;
+    border-radius: 6px;
+    background: Tokens.card;
+    border-width: 1px;
+    border-color: input.has-focus ? Tokens.accent : Tokens.seg_edge;
+    Text {
+        x: 8px;
+        text: "%";
+        font-size: 12px;
+        color: Tokens.muted;
+        vertical-alignment: center;
+    }
+    input := TextInput {
+        x: 8px;
+        y: 3px;
+        width: parent.width - 22px;
+        height: parent.height - 6px;
+        text <=> root.text;
+        enabled: root.enabled;
+        single-line: true;
+        input-type: InputType.number;
+        font-size: 13px;
+        font-weight: 600;
+        color: Tokens.fg;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        edited => { root.edited(root.text); }
+        accepted => {
+            if (root.text.is-float()) {
+                root.committed(clamp(round(root.text.to-float()), 10, 100));
             }
         }
     }
@@ -285,12 +1406,21 @@ component SegChoice inherits Rectangle {
 
 export component Tray inherits SystemTrayIcon {
     icon: @image-url("tray.png");
-    tooltip: "Mechrevo Next";
+    in-out property <string> tray_tip: "Mechrevo Next";
+    in-out property <int> perf: 1;
+    in-out property <string> fan_mode: "auto";
+    in-out property <int> battery_preset: 0;
+    in-out property <int> kb_level: 0;
+    tooltip: root.tray_tip;
     title: "Mechrevo Next";
 
     callback open_window();
     callback quit_app();
     callback set_theme(int);
+    callback set_perf(int);
+    callback set_fan(string);
+    callback set_battery(int);
+    callback set_kb(int);
 
     clicked => { root.open_window(); }
 
@@ -298,6 +1428,97 @@ export component Tray inherits SystemTrayIcon {
         MenuItem {
             title: "打开控制中心";
             activated => { root.open_window(); }
+        }
+        MenuSeparator { }
+        Menu {
+            title: "性能模式";
+            MenuItem {
+                title: "标准";
+                checkable: true;
+                checked: root.perf == 1;
+                activated => { root.set_perf(1); }
+            }
+            MenuItem {
+                title: "高性能";
+                checkable: true;
+                checked: root.perf == 2;
+                activated => { root.set_perf(2); }
+            }
+        }
+        Menu {
+            title: "风扇模式";
+            MenuItem {
+                title: "自动";
+                checkable: true;
+                checked: root.fan_mode == "auto";
+                activated => { root.set_fan("auto"); }
+            }
+            MenuItem {
+                title: "静音";
+                checkable: true;
+                checked: root.fan_mode == "quiet";
+                activated => { root.set_fan("quiet"); }
+            }
+            MenuItem {
+                title: "均衡";
+                checkable: true;
+                checked: root.fan_mode == "balanced";
+                activated => { root.set_fan("balanced"); }
+            }
+            MenuItem {
+                title: "高性能";
+                checkable: true;
+                checked: root.fan_mode == "performance";
+                activated => { root.set_fan("performance"); }
+            }
+        }
+        Menu {
+            title: "电池限充";
+            MenuItem {
+                title: "关闭";
+                checkable: true;
+                checked: root.battery_preset == 0;
+                activated => { root.set_battery(0); }
+            }
+            MenuItem {
+                title: "60%";
+                checkable: true;
+                checked: root.battery_preset == 1;
+                activated => { root.set_battery(1); }
+            }
+            MenuItem {
+                title: "80%";
+                checkable: true;
+                checked: root.battery_preset == 2;
+                activated => { root.set_battery(2); }
+            }
+            MenuItem {
+                title: "90%";
+                checkable: true;
+                checked: root.battery_preset == 3;
+                activated => { root.set_battery(3); }
+            }
+        }
+        Menu {
+            title: "键盘背光";
+            MenuItem {
+                title: "关闭";
+                checkable: true;
+                checked: root.kb_level == 0;
+                activated => { root.set_kb(0); }
+            }
+            MenuItem {
+                title: "低亮";
+                checkable: true;
+                checked: root.kb_level == 1;
+                activated => { root.set_kb(1); }
+            }
+            MenuItem {
+                title: "高亮";
+                checkable: true;
+                checked: root.kb_level == 2;
+                activated => { root.set_kb(2); }
+            }
         }
         MenuSeparator { }
         Menu {
@@ -327,27 +1548,29 @@ export component App inherits Window {
     title: "Mechrevo Next";
     icon: @image-url("tray.png");
     preferred-width: 880px;
-    preferred-height: 896px;
+    preferred-height: 720px;
     min-width: 720px;
-    min-height: 840px;
+    min-height: 680px;
     background: Tokens.bg;
 
-    in-out property <bool> ac_online: true;
     in-out property <bool> wmi_ok: false;
-    in-out property <string> ac_text: "—";
+    in-out property <bool> ac_online: true;
+    in-out property <string> battery_pct_sub: "";
+    in-out property <float> battery_pct_ratio: -1.0;
     in-out property <string> wmi_text: "—";
     in-out property <int> perf_mode: 1;
     in-out property <string> mode_desc: "读取固件当前档位";
     in-out property <string> fan1_num: "—";
     in-out property <string> fan2_num: "—";
-    in-out property <string> fan1_text: "—";
-    in-out property <string> fan2_text: "—";
     in-out property <string> temp_text: "—";
     in-out property <string> temp_unit: "°C";
+    in-out property <string> temp_hint: "";
     in-out property <string> cpu_text: "—";
     in-out property <string> cpu_unit: "%";
+    in-out property <float> cpu_ratio: -1;
     in-out property <string> mem_text: "—";
     in-out property <string> mem_unit: "%";
+    in-out property <float> mem_ratio: -1;
     in-out property <string> mem_sub: "";
     in-out property <string> disp_text: "—";
     in-out property <string> disp_unit: "Hz";
@@ -355,7 +1578,6 @@ export component App inherits Window {
     in-out property <string> batt_power_text: "—";
     in-out property <string> batt_power_unit: "";
     in-out property <string> batt_power_sub: "";
-    in-out property <string> power_text: "—";
     in-out property <string> battery_pct_text: "—";
     in-out property <string> ver_text: "—";
     in-out property <bool> win_lock: false;
@@ -365,17 +1587,89 @@ export component App inherits Window {
     in-out property <bool> locks_ready: false;
     in-out property <string> fan_mode: "auto";
     in-out property <int> fan_pwm: -1;
+    in-out property <int> pwm_draft: 50;
+    in-out property <string> pwm_input: "50";
+    in-out property <bool> busy: false;
+    in-out property <bool> diag_open: false;
     in-out property <bool> pm2_ok: false;
-    in-out property <string> fan_hint: "固件自动调速（EC 按温度曲线控制）";
+    in-out property <string> fan_hint: "固件自动调速（按温度曲线控制）";
     in-out property <bool> battery_limit_enabled: false;
     in-out property <int> battery_limit_lower: 0;
     in-out property <int> battery_limit_upper: 0;
     in-out property <string> battery_limit_hint: "未开启限充 · 默认充至 100%";
+    in-out property <string> battery_limit_short: "";
     in-out property <int> kb_backlight: 0;
     in-out property <bool> kb_light_ready: false;
     in-out property <string> status_text: "正在连接守护进程…";
     in-out property <bool> status_err: false;
     in-out property <int> theme_mode: 0;
+    in-out property <bool> scene_enabled: false;
+    in-out property <int> scene_ac_perf: 2;
+    in-out property <int> scene_ac_fan: 4;
+    in-out property <int> scene_bat_perf: 1;
+    in-out property <int> scene_bat_fan: 2;
+    in-out property <string> scene_status: "读取场景配置…";
+    in-out property <string> bat_health_text: "—";
+    in-out property <string> bat_design_text: "—";
+    in-out property <string> bat_full_text: "—";
+    in-out property <string> bat_cycle_text: "—";
+    in-out property <string> bat_today_charge_text: "—";
+    in-out property <string> bat_today_discharge_text: "—";
+    in-out property <string> bat_total_charge_text: "—";
+    in-out property <string> bat_total_discharge_text: "—";
+    in-out property <float> bat_health_ratio: -1;
+    in-out property <string> bat_gap_text: "";
+    in-out property <bool> bat_details_open: false;
+    in-out property <bool> header_show_temp: true;
+    in-out property <bool> header_show_fan1: true;
+    in-out property <bool> header_show_fan2: true;
+    in-out property <bool> header_show_battery: false;
+    in-out property <bool> header_show_cpu: false;
+    in-out property <bool> header_show_mem: false;
+    in-out property <bool> header_show_power: false;
+    in-out property <bool> header_show_display: false;
+    in-out property <bool> header_cfg_open: false;
+    in-out property <bool> header_icon_style: false;
+    property <string> fan_mode_label: root.fan_mode == "auto" ? "自动调速" : root.fan_mode == "manual" ? "手动 PWM" : root.fan_mode == "curve" ? "曲线模式" : root.fan_mode == "quiet" ? "静音曲线" : root.fan_mode == "balanced" ? "均衡曲线" : root.fan_mode == "performance" ? "性能曲线" : "固件控制";
+    property <bool> any_kpi: root.header_show_temp || root.header_show_fan1 || root.header_show_fan2 || root.header_show_battery;
+    property <bool> any_sys: root.header_show_cpu || root.header_show_mem || root.header_show_power || root.header_show_display;
+    property <int> kpi_count: (root.header_show_temp ? 1 : 0) + (root.header_show_fan1 ? 1 : 0) + (root.header_show_fan2 ? 1 : 0) + (root.header_show_battery ? 1 : 0);
+    property <int> sys_count: (root.header_show_cpu ? 1 : 0) + (root.header_show_mem ? 1 : 0) + (root.header_show_power ? 1 : 0) + (root.header_show_display ? 1 : 0);
+    property <int> header_count: (root.header_show_temp ? 1 : 0) + (root.header_show_fan1 ? 1 : 0) + (root.header_show_fan2 ? 1 : 0) + (root.header_show_battery ? 1 : 0) + (root.header_show_cpu ? 1 : 0) + (root.header_show_mem ? 1 : 0) + (root.header_show_power ? 1 : 0) + (root.header_show_display ? 1 : 0);
+    property <length> kpi_need: (root.kpi_count > 0 ? 40px : 0px)
+        + (root.header_show_temp ? (root.header_icon_style ? 70px : 112px) : 0px)
+        + (root.header_show_fan1 ? (root.header_icon_style ? 84px : 106px) : 0px)
+        + (root.header_show_fan2 ? (root.header_icon_style ? 84px : 106px) : 0px)
+        + (root.header_show_battery ? (root.header_icon_style ? 52px : 86px) : 0px)
+        + (root.kpi_count > 1 ? 14px * (root.kpi_count - 1) : 0px);
+    property <length> sys_need: (root.sys_count > 0 ? 40px : 0px)
+        + (root.header_show_cpu ? (root.header_icon_style ? 60px : 78px) : 0px)
+        + (root.header_show_mem ? (root.header_icon_style ? 48px : 68px) : 0px)
+        + (root.header_show_power ? (root.header_icon_style ? 60px : 76px) : 0px)
+        + (root.header_show_display ? (root.header_icon_style ? 56px : 74px) : 0px)
+        + (root.sys_count > 1 ? 14px * (root.sys_count - 1) : 0px);
+    property <length> ctrl_need: root.wmi_ok ? 192px : 330px;
+    property <length> single_need: 56px
+        + (root.any_kpi ? root.kpi_need : 0px)
+        + (root.any_sys ? root.sys_need : 0px)
+        + (root.any_kpi && root.any_sys ? 10px : 0px)
+        + root.ctrl_need;
+    property <length> side_need: 56px
+        + max(root.any_kpi ? root.kpi_need : 0px, root.any_sys ? root.sys_need : 0px)
+        + 10px
+        + root.ctrl_need;
+    property <bool> hdr_single: root.width >= root.single_need;
+    property <bool> hdr_side: !root.hdr_single && root.width >= root.side_need;
+    property <bool> hdr_stack: !root.hdr_single && !root.hdr_side;
+    property <length> hdr_rows_h: root.any_kpi && root.any_sys ? 66px : ((root.any_kpi || root.any_sys) ? 30px : 0px);
+    property <length> header_h: root.hdr_single ? 36px : (root.hdr_side ? max(36px, root.hdr_rows_h) : ((root.any_kpi || root.any_sys) ? 30px + 6px + root.hdr_rows_h : 30px));
+    in-out property <bool> has_alert: false;
+    in-out property <string> alert_text: "";
+    in-out property <int> alert_count: 0;
+    in-out property <[float]> temp_bars;
+    in-out property <[float]> fan_bars;
+    in-out property <[string]> alert_items;
+    in-out property <int> page: 0;
 
     callback set_mode(int);
     callback set_theme(int);
@@ -383,61 +1677,375 @@ export component App inherits Window {
     callback set_fan(string, int);
     callback set_battery(bool, int, int);
     callback set_kb_light(int);
+    callback scene_set(bool, int, int, int, int);
+    callback header_cfg_changed(bool, bool, bool, bool, bool, bool, bool, bool);
+    callback header_style_changed(bool);
     callback refresh();
+    callback page_changed(int);
 
     VerticalLayout {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
         padding-top: 10px;
         padding-left: 28px;
         padding-right: 28px;
         padding-bottom: 8px;
         spacing: 0px;
 
-        HorizontalLayout {
-            height: 36px;
+        if !root.hdr_stack : HorizontalLayout {
+            height: root.header_h;
             alignment: space-between;
-            HorizontalLayout {
+            spacing: 10px;
+
+            if root.hdr_single : HorizontalLayout {
+                visible: root.header_count > 0;
+                height: 30px;
+                y: (parent.height - 30px) / 2;
                 alignment: start;
                 spacing: 10px;
-                Rectangle {
-                    width: 26px;
-                    height: 26px;
-                    y: 5px;
-                    border-radius: 7px;
-                    background: Tokens.accent;
-                    Text {
-                        text: "M";
-                        color: Tokens.accent_fg;
-                        font-size: 12.5px;
-                        font-weight: 700;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
+                if root.any_kpi : HorizontalLayout {
+                    height: 30px;
+                    spacing: 0px;
+                    alignment: start;
+                    if root.header_icon_style : KpiIcons {
+                        box_w: root.kpi_need;
+                        show_temp: root.header_show_temp;
+                        show_fan1: root.header_show_fan1;
+                        show_fan2: root.header_show_fan2;
+                        show_battery: root.header_show_battery;
+                        temp_text: root.temp_text;
+                        temp_unit: root.temp_unit;
+                        temp_hint: root.temp_hint;
+                        fan1_num: root.fan1_num;
+                        fan2_num: root.fan2_num;
+                        battery_text: root.battery_pct_text;
+                    }
+                    if !root.header_icon_style : KpiCapsule {
+                        box_w: root.kpi_need;
+                        show_temp: root.header_show_temp;
+                        show_fan1: root.header_show_fan1;
+                        show_fan2: root.header_show_fan2;
+                        show_battery: root.header_show_battery;
+                        temp_text: root.temp_text;
+                        temp_unit: root.temp_unit;
+                        temp_hint: root.temp_hint;
+                        fan1_num: root.fan1_num;
+                        fan2_num: root.fan2_num;
+                        battery_text: root.battery_pct_text;
                     }
                 }
-                Text {
-                    text: "硬件控制中心";
-                    font-size: 14px;
-                    font-weight: 600;
-                    color: Tokens.fg;
-                    vertical-alignment: center;
+                if root.any_kpi && root.any_sys : HeaderSep { y: (parent.height - 20px) / 2; }
+                if root.any_sys : HorizontalLayout {
+                    height: 30px;
+                    spacing: 0px;
+                    alignment: start;
+                    if root.header_icon_style : SysIcons {
+                        box_w: root.sys_need;
+                        show_cpu: root.header_show_cpu;
+                        show_mem: root.header_show_mem;
+                        show_power: root.header_show_power;
+                        show_display: root.header_show_display;
+                        cpu_text: root.cpu_text;
+                        cpu_unit: root.cpu_unit;
+                        mem_text: root.mem_text;
+                        mem_unit: root.mem_unit;
+                        power_text: root.batt_power_text;
+                        power_unit: root.batt_power_unit;
+                        disp_text: root.disp_text;
+                        disp_unit: root.disp_unit;
+                    }
+                    if !root.header_icon_style : SysCapsule {
+                        box_w: root.sys_need;
+                        show_cpu: root.header_show_cpu;
+                        show_mem: root.header_show_mem;
+                        show_power: root.header_show_power;
+                        show_display: root.header_show_display;
+                        cpu_text: root.cpu_text;
+                        cpu_unit: root.cpu_unit;
+                        mem_text: root.mem_text;
+                        mem_unit: root.mem_unit;
+                        power_text: root.batt_power_text;
+                        power_unit: root.batt_power_unit;
+                        disp_text: root.disp_text;
+                        disp_unit: root.disp_unit;
+                    }
                 }
             }
-            HorizontalLayout {
+
+            if root.hdr_side : VerticalLayout {
+                height: root.header_h;
+                spacing: 6px;
                 alignment: center;
-                spacing: 8px;
-                StatusPill { text: root.ac_text; ok: true; }
-                StatusPill { text: root.wmi_text; ok: root.wmi_ok; }
-                Rectangle { width: 6px; }
-                ThemeSwitcher {
-                    y: 4px;
-                    mode: root.theme_mode;
-                    selected(m) => { root.set_theme(m); }
+                horizontal-stretch: 1;
+                if root.any_kpi : HorizontalLayout {
+                    height: 30px;
+                    spacing: 0px;
+                    alignment: start;
+                    if root.header_icon_style : KpiIcons {
+                        box_w: root.kpi_need;
+                        show_temp: root.header_show_temp;
+                        show_fan1: root.header_show_fan1;
+                        show_fan2: root.header_show_fan2;
+                        show_battery: root.header_show_battery;
+                        temp_text: root.temp_text;
+                        temp_unit: root.temp_unit;
+                        temp_hint: root.temp_hint;
+                        fan1_num: root.fan1_num;
+                        fan2_num: root.fan2_num;
+                        battery_text: root.battery_pct_text;
+                    }
+                    if !root.header_icon_style : KpiCapsule {
+                        box_w: root.kpi_need;
+                        show_temp: root.header_show_temp;
+                        show_fan1: root.header_show_fan1;
+                        show_fan2: root.header_show_fan2;
+                        show_battery: root.header_show_battery;
+                        temp_text: root.temp_text;
+                        temp_unit: root.temp_unit;
+                        temp_hint: root.temp_hint;
+                        fan1_num: root.fan1_num;
+                        fan2_num: root.fan2_num;
+                        battery_text: root.battery_pct_text;
+                    }
+                }
+                if root.any_sys : HorizontalLayout {
+                    height: 30px;
+                    spacing: 0px;
+                    alignment: start;
+                    if root.header_icon_style : SysIcons {
+                        box_w: root.sys_need;
+                        show_cpu: root.header_show_cpu;
+                        show_mem: root.header_show_mem;
+                        show_power: root.header_show_power;
+                        show_display: root.header_show_display;
+                        cpu_text: root.cpu_text;
+                        cpu_unit: root.cpu_unit;
+                        mem_text: root.mem_text;
+                        mem_unit: root.mem_unit;
+                        power_text: root.batt_power_text;
+                        power_unit: root.batt_power_unit;
+                        disp_text: root.disp_text;
+                        disp_unit: root.disp_unit;
+                    }
+                    if !root.header_icon_style : SysCapsule {
+                        box_w: root.sys_need;
+                        show_cpu: root.header_show_cpu;
+                        show_mem: root.header_show_mem;
+                        show_power: root.header_show_power;
+                        show_display: root.header_show_display;
+                        cpu_text: root.cpu_text;
+                        cpu_unit: root.cpu_unit;
+                        mem_text: root.mem_text;
+                        mem_unit: root.mem_unit;
+                        power_text: root.batt_power_text;
+                        power_unit: root.batt_power_unit;
+                        disp_text: root.disp_text;
+                        disp_unit: root.disp_unit;
+                    }
+                }
+            }
+
+            if root.hdr_single : Rectangle { horizontal-stretch: 1; background: transparent; }
+
+            HeaderControls {
+                y: (parent.height - 30px) / 2;
+                wmi_ok: root.wmi_ok;
+                wmi_text: root.wmi_text;
+                theme_mode: root.theme_mode;
+                set_theme(m) => { root.set_theme(m); }
+            }
+        }
+
+        if root.hdr_stack : VerticalLayout {
+            height: root.header_h;
+            spacing: 6px;
+            alignment: start;
+            HorizontalLayout {
+                height: 30px;
+                alignment: end;
+                spacing: 0px;
+                HeaderControls {
+                    wmi_ok: root.wmi_ok;
+                    wmi_text: root.wmi_text;
+                    theme_mode: root.theme_mode;
+                    set_theme(m) => { root.set_theme(m); }
+                }
+            }
+            if root.any_kpi : HorizontalLayout {
+                height: 30px;
+                spacing: 0px;
+                alignment: start;
+                if root.header_icon_style : KpiIcons {
+                    box_w: root.kpi_need;
+                    show_temp: root.header_show_temp;
+                    show_fan1: root.header_show_fan1;
+                    show_fan2: root.header_show_fan2;
+                    show_battery: root.header_show_battery;
+                    temp_text: root.temp_text;
+                    temp_unit: root.temp_unit;
+                    temp_hint: root.temp_hint;
+                    fan1_num: root.fan1_num;
+                    fan2_num: root.fan2_num;
+                    battery_text: root.battery_pct_text;
+                }
+                if !root.header_icon_style : KpiCapsule {
+                    box_w: root.kpi_need;
+                    show_temp: root.header_show_temp;
+                    show_fan1: root.header_show_fan1;
+                    show_fan2: root.header_show_fan2;
+                    show_battery: root.header_show_battery;
+                    temp_text: root.temp_text;
+                    temp_unit: root.temp_unit;
+                    temp_hint: root.temp_hint;
+                    fan1_num: root.fan1_num;
+                    fan2_num: root.fan2_num;
+                    battery_text: root.battery_pct_text;
+                }
+            }
+            if root.any_sys : HorizontalLayout {
+                height: 30px;
+                spacing: 0px;
+                alignment: start;
+                if root.header_icon_style : SysIcons {
+                    box_w: root.sys_need;
+                    show_cpu: root.header_show_cpu;
+                    show_mem: root.header_show_mem;
+                    show_power: root.header_show_power;
+                    show_display: root.header_show_display;
+                    cpu_text: root.cpu_text;
+                    cpu_unit: root.cpu_unit;
+                    mem_text: root.mem_text;
+                    mem_unit: root.mem_unit;
+                    power_text: root.batt_power_text;
+                    power_unit: root.batt_power_unit;
+                    disp_text: root.disp_text;
+                    disp_unit: root.disp_unit;
+                }
+                if !root.header_icon_style : SysCapsule {
+                    box_w: root.sys_need;
+                    show_cpu: root.header_show_cpu;
+                    show_mem: root.header_show_mem;
+                    show_power: root.header_show_power;
+                    show_display: root.header_show_display;
+                    cpu_text: root.cpu_text;
+                    cpu_unit: root.cpu_unit;
+                    mem_text: root.mem_text;
+                    mem_unit: root.mem_unit;
+                    power_text: root.batt_power_text;
+                    power_unit: root.batt_power_unit;
+                    disp_text: root.disp_text;
+                    disp_unit: root.disp_unit;
                 }
             }
         }
 
         Rectangle { height: 10px; vertical-stretch: 0; }
 
-        SectionHeader { title: "性能模式"; hint: "SPFM / GPFM"; }
+        if root.status_err : Rectangle {
+            height: 40px;
+            border-radius: 10px;
+            background: Tokens.red_bg;
+            border-width: 1px;
+            border-color: Tokens.red;
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 14px;
+                spacing: 10px;
+                alignment: start;
+                Text {
+                    text: "错误";
+                    font-size: 12px;
+                    font-weight: 700;
+                    color: Tokens.red;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: root.status_text;
+                    font-size: 12px;
+                    color: Tokens.red;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+        if root.status_err : Rectangle { height: 8px; vertical-stretch: 0; }
+
+        if root.has_alert : Rectangle {
+            height: 40px;
+            border-radius: 10px;
+            background: Tokens.red_bg;
+            border-width: 1px;
+            border-color: Tokens.red;
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 14px;
+                spacing: 10px;
+                alignment: start;
+                Text {
+                    text: "告警";
+                    font-size: 12px;
+                    font-weight: 700;
+                    color: Tokens.red;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: root.alert_text;
+                    font-size: 12px;
+                    color: Tokens.red;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                Text {
+                    visible: root.alert_count > 1;
+                    text: "共 " + root.alert_count + " 条";
+                    font-size: 11.5px;
+                    color: Tokens.red;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: "查看 ›";
+                    font-size: 11.5px;
+                    color: Tokens.red;
+                    vertical-alignment: center;
+                }
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    if (root.page != 3) {
+                        root.page = 3;
+                        root.page_changed(3);
+                    }
+                }
+            }
+        }
+        if root.has_alert : Rectangle { height: 8px; vertical-stretch: 0; }
+
+        TabBar {
+            items: ["控制", "自动化", "状态", "历史"];
+            active: root.page;
+            picked(i) => {
+                if (i != root.page) {
+                    root.page = i;
+                    root.page_changed(i);
+                }
+            }
+        }
+
+        Rectangle { height: 8px; vertical-stretch: 0; }
+
+        Rectangle {
+            vertical-stretch: 1;
+            background: transparent;
+            if root.page == 0 : VerticalLayout {
+                width: 100%;
+                spacing: 0px;
+
+        Rectangle { height: 8px; vertical-stretch: 0; }
+
+        SectionHeader { title: "性能模式"; hint: "固件性能档位"; }
         Rectangle { height: 8px; vertical-stretch: 0; }
         Rectangle {
             height: 70px;
@@ -445,6 +2053,7 @@ export component App inherits Window {
             background: Tokens.card;
             border-width: 1px;
             border-color: Tokens.line;
+            clip: true;
             HorizontalLayout {
                 padding-left: 20px;
                 padding-right: 20px;
@@ -462,62 +2071,18 @@ export component App inherits Window {
                         text: root.mode_desc;
                         font-size: 12px;
                         color: Tokens.muted;
+                        overflow: elide;
                     }
                 }
-                Rectangle {
-                    width: 200px;
-                    height: 36px;
-                    y: (parent.height - 36px) / 2;
-                    border-radius: 9px;
-                    background: Tokens.seg_track;
-                    Rectangle {
-                        x: root.perf_mode == 2 ? 101px : 3px;
-                        y: 3px;
-                        width: 96px;
-                        height: 30px;
-                        border-radius: 7px;
-                        background: root.perf_mode == 2 ? Tokens.accent : Tokens.seg_thumb;
-                        border-width: root.perf_mode == 2 ? 0px : 1px;
-                        border-color: Tokens.seg_edge;
-                        animate x { duration: 220ms; easing: ease-in-out; }
-                        animate background { duration: 180ms; }
-                    }
-                    HorizontalLayout {
-                        padding-left: 3px;
-                        padding-right: 3px;
-                        spacing: 2px;
-                        Rectangle {
-                            width: 96px;
-                            background: transparent;
-                            Text {
-                                text: "标准";
-                                font-size: 12.5px;
-                                font-weight: root.perf_mode == 1 ? 600 : 400;
-                                color: root.perf_mode == 1 ? Tokens.fg : Tokens.muted;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
-                            TouchArea {
-                                mouse-cursor: default;
-                                clicked => { if (root.perf_mode != 1) { root.set_mode(1); } }
-                            }
-                        }
-                        Rectangle {
-                            width: 96px;
-                            background: transparent;
-                            Text {
-                                text: "高性能";
-                                font-size: 12.5px;
-                                font-weight: root.perf_mode == 2 ? 600 : 400;
-                                color: root.perf_mode == 2 ? Tokens.accent_fg : Tokens.muted;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
-                            TouchArea {
-                                mouse-cursor: default;
-                                clicked => { if (root.perf_mode != 2) { root.set_mode(2); } }
-                            }
-                        }
+                SegChoice {
+                    y: (parent.height - self.height) / 2;
+                    item_w: 96px;
+                    items: ["标准", "高性能"];
+                    active: root.perf_mode == 1 ? 0 : (root.perf_mode == 2 ? 1 : -1);
+                    enabled: !root.busy;
+                    picked(i) => {
+                        root.busy = true;
+                        root.set_mode(i == 0 ? 1 : 2);
                     }
                 }
             }
@@ -527,7 +2092,7 @@ export component App inherits Window {
 
         SectionHeader {
             title: "风扇与电池";
-            hint: root.pm2_ok ? "PMC2 直控 · 超温/退出自动交还固件" : "PMC2 通道不可用（检查 inpoutx64 驱动）";
+            hint: root.pm2_ok ? "风扇直控 · 超温/退出自动交还固件" : "风扇直控不可用（检查 inpoutx64 驱动）";
         }
         Rectangle { height: 8px; vertical-stretch: 0; }
         Rectangle {
@@ -535,6 +2100,7 @@ export component App inherits Window {
             background: Tokens.card;
             border-width: 1px;
             border-color: Tokens.line;
+            clip: true;
             VerticalLayout {
                 spacing: 0px;
                 padding-left: 18px;
@@ -555,61 +2121,97 @@ export component App inherits Window {
                             text: root.fan_hint;
                             font-size: 11px;
                             color: Tokens.muted;
+                            wrap: word-wrap;
+                            max-lines: 2;
                         }
                     }
                     Rectangle { horizontal-stretch: 1; }
                     SegChoice {
                         y: (parent.height - self.height) / 2;
                         item_w: 62px;
-                        items: ["自动", "静音", "均衡", "高性能", "手动50%"];
+                        items: ["自动", "静音", "均衡", "高性能", "手动"];
                         active: root.fan_mode == "auto" ? 0
                             : (root.fan_mode == "quiet" ? 1
                             : (root.fan_mode == "balanced" ? 2
                             : (root.fan_mode == "performance" ? 3
-                            : (root.fan_mode == "manual" && root.fan_pwm == 50 ? 4 : -1))));
+                            : (root.fan_mode == "manual" ? 4 : -1))));
+                        enabled: root.pm2_ok && !root.busy;
                         picked(i) => {
+                            root.busy = true;
                             if (i == 0) { root.set_fan("auto", 0); }
                             if (i == 1) { root.set_fan("quiet", 0); }
                             if (i == 2) { root.set_fan("balanced", 0); }
                             if (i == 3) { root.set_fan("performance", 0); }
-                            if (i == 4) { root.set_fan("manual", 50); }
+                            if (i == 4) { root.set_fan("manual", root.pwm_draft); }
                         }
                     }
                 }
                 Rectangle { height: 1px; background: Tokens.line2; }
-                HorizontalLayout {
-                    height: 50px;
-                    spacing: 12px;
-                    VerticalLayout {
-                        alignment: center;
-                        spacing: 2px;
+                if root.fan_mode == "manual" : VerticalLayout {
+                    padding-top: 10px;
+                    padding-bottom: 12px;
+                    spacing: 8px;
+
+                    HorizontalLayout {
+                        spacing: 8px;
                         Text {
-                            text: "手动 PWM 微调";
+                            text: "手动 PWM";
                             font-size: 13px;
                             font-weight: 500;
                             color: Tokens.fg;
                         }
                         Text {
-                            text: "固定占空比持续生效；切回自动或退出服务即恢复固件控制";
+                            text: "拖动滑块松手写入 · 输入数值后回车生效";
                             font-size: 11px;
                             color: Tokens.muted;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        Text {
+                            text: root.pwm_draft + "%";
+                            font-size: 13px;
+                            font-weight: 600;
+                            color: Tokens.fg;
+                            vertical-alignment: center;
                         }
                     }
-                    Rectangle { horizontal-stretch: 1; }
-                    SegChoice {
-                        y: (parent.height - self.height) / 2;
-                        item_w: 62px;
-                        items: ["25%", "40%", "60%", "80%"];
-                        active: root.fan_mode == "manual" ? (root.fan_pwm == 25 ? 0 : (root.fan_pwm == 40 ? 1 : (root.fan_pwm == 60 ? 2 : (root.fan_pwm == 80 ? 3 : -1)))) : -1;
-                        picked(i) => {
-                            if (i == 0) { root.set_fan("manual", 25); }
-                            if (i == 1) { root.set_fan("manual", 40); }
-                            if (i == 2) { root.set_fan("manual", 60); }
-                            if (i == 3) { root.set_fan("manual", 80); }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        PwmSlider {
+                            horizontal-stretch: 1;
+                            enabled: !root.busy;
+                            value: root.pwm_draft;
+                            preview(v) => { root.pwm_draft = v; }
+                            commit(v) => {
+                                root.busy = true;
+                                root.set_fan("manual", v);
+                            }
+                        }
+                        PwmNumber {
+                            enabled: !root.busy;
+                            text <=> root.pwm_input;
+                            committed(v) => {
+                                root.pwm_draft = v;
+                                root.busy = true;
+                                root.set_fan("manual", v);
+                            }
+                        }
+                        SegChoice {
+                            item_w: 56px;
+                            items: ["25%", "40%", "60%", "80%"];
+                            active: root.fan_pwm == 25 ? 0 : (root.fan_pwm == 40 ? 1 : (root.fan_pwm == 60 ? 2 : (root.fan_pwm == 80 ? 3 : -1)));
+                            enabled: !root.busy;
+                            picked(i) => {
+                                root.busy = true;
+                                let v = i == 0 ? 25 : (i == 1 ? 40 : (i == 2 ? 60 : 80));
+                                root.pwm_draft = v;
+                                root.set_fan("manual", v);
+                            }
                         }
                     }
                 }
-                Rectangle { height: 1px; background: Tokens.line2; }
+                if root.fan_mode == "manual" : Rectangle { height: 1px; background: Tokens.line2; }
                 HorizontalLayout {
                     height: 50px;
                     spacing: 12px;
@@ -625,7 +2227,9 @@ export component App inherits Window {
                         Text {
                             text: root.battery_limit_hint;
                             font-size: 11px;
-                            color: root.battery_limit_enabled ? Tokens.green : Tokens.muted;
+                            color: Tokens.muted;
+                            wrap: word-wrap;
+                            max-lines: 2;
                         }
                     }
                     Rectangle { horizontal-stretch: 1; }
@@ -633,11 +2237,13 @@ export component App inherits Window {
                         y: (parent.height - self.height) / 2;
                         item_w: 62px;
                         items: ["关闭", "60%", "80%", "90%"];
+                        enabled: !root.busy;
                         active: !root.battery_limit_enabled ? 0
                             : (root.battery_limit_lower == 60 && root.battery_limit_upper == 75 ? 1
                             : (root.battery_limit_lower == 80 && root.battery_limit_upper == 95 ? 2
                             : (root.battery_limit_lower == 90 && root.battery_limit_upper == 95 ? 3 : -1)));
                         picked(i) => {
+                            root.busy = true;
                             if (i == 0) { root.set_battery(false, 0, 0); }
                             if (i == 1) { root.set_battery(true, 60, 75); }
                             if (i == 2) { root.set_battery(true, 80, 95); }
@@ -659,9 +2265,11 @@ export component App inherits Window {
                             color: Tokens.fg;
                         }
                         Text {
-                            text: root.kb_light_ready ? "单色白光背光 · 按快捷键切换后自动同步" : "背光通道未就绪（需 H2RAM 映射）";
+                            text: root.kb_light_ready ? "单色白光背光 · 按快捷键切换后自动同步" : "背光通道未就绪（需固件支持）";
                             font-size: 11px;
                             color: Tokens.muted;
+                            wrap: word-wrap;
+                            max-lines: 2;
                         }
                     }
                     Rectangle { horizontal-stretch: 1; }
@@ -669,9 +2277,143 @@ export component App inherits Window {
                         y: (parent.height - self.height) / 2;
                         item_w: 62px;
                         items: ["关闭", "低亮", "高亮"];
+                        enabled: root.kb_light_ready && !root.busy;
                         active: root.kb_light_ready && root.kb_backlight >= 0 && root.kb_backlight <= 2 ? root.kb_backlight : -1;
                         picked(i) => {
-                            if (root.kb_light_ready && i != root.kb_backlight) { root.set_kb_light(i); }
+                            if (root.kb_light_ready && i != root.kb_backlight) {
+                                root.busy = true;
+                                root.set_kb_light(i);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle { height: 10px; vertical-stretch: 0; }
+            }
+            if root.page == 1 : VerticalLayout {
+                width: 100%;
+                spacing: 0px;
+
+        SectionHeader { title: "场景自动化"; hint: "接电/电池切换稳定 4 秒后自动应用"; }
+        Rectangle { height: 8px; vertical-stretch: 0; }
+        Rectangle {
+            border-radius: 14px;
+            background: Tokens.card;
+            border-width: 1px;
+            border-color: Tokens.line;
+            clip: true;
+            VerticalLayout {
+                spacing: 0px;
+                SwitchRow {
+                    label: "启用场景自动化";
+                    hint: root.scene_status;
+                    checked: root.scene_enabled;
+                    ready: !root.busy;
+                    toggled => {
+                        root.busy = true;
+                        root.scene_set(!root.scene_enabled, root.scene_ac_perf, root.scene_ac_fan, root.scene_bat_perf, root.scene_bat_fan);
+                    }
+                }
+                HorizontalLayout {
+                    height: 22px;
+                    spacing: 10px;
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    Rectangle { horizontal-stretch: 1; }
+                    Text {
+                        width: 148px;
+                        text: "性能模式";
+                        font-size: 11px;
+                        color: Tokens.muted;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        width: 244px;
+                        text: "风扇模式";
+                        font-size: 11px;
+                        color: Tokens.muted;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+                HorizontalLayout {
+                    height: 50px;
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    spacing: 10px;
+                    Text {
+                        text: "接通电源";
+                        font-size: 13px;
+                        font-weight: 500;
+                        color: Tokens.fg;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    SegChoice {
+                        y: (parent.height - self.height) / 2;
+                        item_w: 48px;
+                        items: ["不干预", "标准", "高性能"];
+                        active: root.scene_ac_perf;
+                        enabled: !root.busy;
+                        picked(i) => {
+                            root.busy = true;
+                            root.scene_set(root.scene_enabled, i, root.scene_ac_fan, root.scene_bat_perf, root.scene_bat_fan);
+                        }
+                    }
+                    SegChoice {
+                        y: (parent.height - self.height) / 2;
+                        item_w: 48px;
+                        items: ["不干预", "自动", "静音", "均衡", "高性能"];
+                        active: root.scene_ac_fan;
+                        enabled: !root.busy;
+                        picked(i) => {
+                            root.busy = true;
+                            root.scene_set(root.scene_enabled, root.scene_ac_perf, i, root.scene_bat_perf, root.scene_bat_fan);
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    height: 1px;
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    Rectangle { height: 1px; background: Tokens.line2; }
+                }
+                HorizontalLayout {
+                    height: 50px;
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    spacing: 10px;
+                    Text {
+                        text: "使用电池";
+                        font-size: 13px;
+                        font-weight: 500;
+                        color: Tokens.fg;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    SegChoice {
+                        y: (parent.height - self.height) / 2;
+                        item_w: 48px;
+                        items: ["不干预", "标准", "高性能"];
+                        active: root.scene_bat_perf;
+                        enabled: !root.busy;
+                        picked(i) => {
+                            root.busy = true;
+                            root.scene_set(root.scene_enabled, root.scene_ac_perf, root.scene_ac_fan, i, root.scene_bat_fan);
+                        }
+                    }
+                    SegChoice {
+                        y: (parent.height - self.height) / 2;
+                        item_w: 48px;
+                        items: ["不干预", "自动", "静音", "均衡", "高性能"];
+                        active: root.scene_bat_fan;
+                        enabled: !root.busy;
+                        picked(i) => {
+                            root.busy = true;
+                            root.scene_set(root.scene_enabled, root.scene_ac_perf, root.scene_ac_fan, root.scene_bat_perf, i);
                         }
                     }
                 }
@@ -680,104 +2422,311 @@ export component App inherits Window {
 
         Rectangle { height: 10px; vertical-stretch: 0; }
 
-        SectionHeader { title: "实时状态"; hint: "窗口可见时每秒刷新"; }
+        SectionHeader { title: "按键与设备开关"; hint: "修改后自动回读校验"; }
         Rectangle { height: 8px; vertical-stretch: 0; }
         Rectangle {
             border-radius: 14px;
             background: Tokens.card;
             border-width: 1px;
             border-color: Tokens.line;
+            clip: true;
             VerticalLayout {
                 spacing: 0px;
-                HorizontalLayout {
-                    height: 78px;
-                    MetricCell {
-                        label: "风扇 1";
-                        value: root.fan1_num;
-                        unit: root.fan1_num != "—" ? "RPM" : "";
-                        sub: "固件风扇 1 转速";
-                    }
-                    Rectangle { width: 1px; height: 48px; y: (parent.height - 48px) / 2; background: Tokens.line2; vertical-stretch: 0; }
-                    MetricCell {
-                        label: "风扇 2";
-                        value: root.fan2_num;
-                        unit: root.fan2_num != "—" ? "RPM" : "";
-                        sub: "固件风扇 2 转速";
-                    }
-                    Rectangle { width: 1px; height: 48px; y: (parent.height - 48px) / 2; background: Tokens.line2; vertical-stretch: 0; }
-                    MetricCell {
-                        label: "核心温度";
-                        value: root.temp_text;
-                        unit: root.temp_unit;
-                        sub: "ACPI 热区最高温";
+                SwitchRow {
+                    label: "Windows 键锁";
+                    hint: "防止误触弹出开始菜单";
+                    checked: root.win_lock;
+                    ready: root.locks_ready && !root.busy;
+                    toggled => {
+                        root.busy = true;
+                        root.toggle("win_lock", root.win_lock ? 0 : 1);
                     }
                 }
-                Rectangle { height: 1px; background: Tokens.line2; }
-                HorizontalLayout {
-                    height: 78px;
-                    MetricCell {
-                        label: "CPU 占用";
-                        value: root.cpu_text;
-                        unit: root.cpu_unit;
-                        sub: "全核平均负载";
+                SwitchRow {
+                    label: "Fn 键锁";
+                    hint: "开启后 F1–F12 默认执行功能键";
+                    checked: root.fn_lock;
+                    ready: root.locks_ready && !root.busy;
+                    toggled => {
+                        root.busy = true;
+                        root.toggle("fn_lock", root.fn_lock ? 0 : 1);
                     }
-                    Rectangle { width: 1px; height: 48px; y: (parent.height - 48px) / 2; background: Tokens.line2; vertical-stretch: 0; }
-                    MetricCell {
-                        label: "内存占用";
-                        value: root.mem_text;
-                        unit: root.mem_unit;
-                        sub: root.mem_sub;
+                }
+                SwitchRow {
+                    label: "Copilot 键锁";
+                    hint: "防止误触唤醒 Copilot";
+                    checked: root.copilot_lock;
+                    ready: root.locks_ready && !root.busy;
+                    toggled => {
+                        root.busy = true;
+                        root.toggle("copilot_lock", root.copilot_lock ? 0 : 1);
                     }
-                    Rectangle { width: 1px; height: 48px; y: (parent.height - 48px) / 2; background: Tokens.line2; vertical-stretch: 0; }
-                    MetricCell {
-                        label: "电池功耗";
-                        value: root.batt_power_text;
-                        unit: root.batt_power_unit;
-                        sub: root.batt_power_sub;
+                }
+                SwitchRow {
+                    label: "Turbo 模式";
+                    hint: "独立于性能模式的固件 Turbo 开关";
+                    checked: root.turbo;
+                    ready: root.locks_ready && !root.busy;
+                    show_divider: false;
+                    toggled => {
+                        root.busy = true;
+                        root.toggle("turbo", root.turbo ? 0 : 1);
                     }
                 }
             }
         }
 
         Rectangle { height: 10px; vertical-stretch: 0; }
+            }
+            if root.page == 2 : VerticalLayout {
+                width: 100%;
+                spacing: 0px;
 
-        SectionHeader { title: "按键与设备开关"; hint: "写入后立即回读确认"; }
+        SectionHeader { title: "实时状态"; hint: ""; }
         Rectangle { height: 8px; vertical-stretch: 0; }
-        Rectangle {
+        keys := Rectangle {
+            height: 108px;
+            property <length> kw: (keys.width - 24px) / 3;
+            StatTile {
+                x: 0px;
+                width: keys.kw;
+                height: parent.height;
+                label: "核心温度";
+                value: root.temp_text;
+                unit: root.temp_unit;
+                sub: "热区最高温度";
+                show_tag: root.temp_hint != "";
+                tag: root.temp_hint;
+                tag_bg: root.temp_hint == "正常" ? Tokens.green_bg : Tokens.red_bg;
+                tag_fg: root.temp_hint == "正常" ? Tokens.green : Tokens.red;
+            }
+            DualFanCard {
+                x: keys.kw + 12px;
+                width: keys.kw;
+                height: parent.height;
+                fan1_num: root.fan1_num;
+                fan2_num: root.fan2_num;
+                mode_label: root.fan_mode_label;
+            }
+            StatTile {
+                x: 2 * keys.kw + 24px;
+                width: keys.kw;
+                height: parent.height;
+                label: "电池电量";
+                value: root.battery_pct_text;
+                unit: root.battery_pct_text != "—" ? "%" : "";
+                sub: root.battery_limit_short != "" ? root.battery_limit_short : root.battery_pct_sub;
+                show_tag: root.battery_pct_text != "—";
+                tag: root.ac_online ? "接电中" : "电池供电";
+                tag_w: 60px;
+                tag_bg: root.ac_online ? Tokens.green_bg : Tokens.pill;
+                tag_fg: root.ac_online ? Tokens.green : Tokens.fg2;
+                ratio: root.battery_pct_ratio;
+            }
+        }
+
+        Rectangle { height: 10px; vertical-stretch: 0; }
+
+        SectionHeader {
+            title: "系统负载";
+            hint: root.disp_text == "—" ? "" : "显示 " + root.disp_text + " " + root.disp_unit + (root.disp_sub != "" ? " · " + root.disp_sub : "");
+        }
+        Rectangle { height: 8px; vertical-stretch: 0; }
+        sysrow := Rectangle {
+            height: 88px;
             border-radius: 14px;
             background: Tokens.card;
             border-width: 1px;
             border-color: Tokens.line;
-            VerticalLayout {
-                spacing: 0px;
-                SwitchRow {
-                    label: "Windows 键锁";
-                    checked: root.win_lock;
-                    ready: root.locks_ready;
-                    toggled => { root.toggle("win_lock", root.win_lock ? 0 : 1); }
+            clip: true;
+            property <length> cw: (sysrow.width - 1px) / 2;
+            CompactMetric {
+                x: 0px;
+                width: sysrow.cw;
+                height: parent.height;
+                label: "CPU 占用";
+                value: root.cpu_text;
+                unit: root.cpu_unit;
+                sub: "全核平均负载";
+                ratio: root.cpu_ratio;
+            }
+            Rectangle { x: sysrow.cw; y: 12px; width: 1px; height: 64px; background: Tokens.line2; }
+            CompactMetric {
+                x: sysrow.cw + 1px;
+                width: sysrow.cw;
+                height: parent.height;
+                label: "内存占用";
+                value: root.mem_text;
+                unit: root.mem_unit;
+                sub: root.mem_sub;
+                ratio: root.mem_ratio;
+            }
+        }
+
+        Rectangle { height: 10px; vertical-stretch: 0; }
+
+        SectionHeader { title: "电池与能耗"; hint: "能量按实测功率积分"; }
+        Rectangle { height: 8px; vertical-stretch: 0; }
+        BatterySummaryCard {
+            health_text: root.bat_health_text;
+            health_ratio: root.bat_health_ratio;
+            today_charge: root.bat_today_charge_text;
+            today_discharge: root.bat_today_discharge_text;
+            total_charge: root.bat_total_charge_text;
+            total_discharge: root.bat_total_discharge_text;
+            ac_online: root.ac_online;
+            limit_short: root.battery_limit_short;
+            power_text: root.batt_power_text;
+            power_unit: root.batt_power_unit;
+            power_sub: root.batt_power_sub;
+            details_open: root.bat_details_open;
+            toggle_details() => {
+                root.bat_details_open = !root.bat_details_open;
+            }
+        }
+
+        if root.bat_details_open : VerticalLayout {
+            width: 100%;
+            spacing: 0px;
+            Rectangle { height: 10px; vertical-stretch: 0; }
+            details := Rectangle {
+                height: 86px;
+                border-radius: 14px;
+                background: Tokens.card;
+                border-width: 1px;
+                border-color: Tokens.line;
+                clip: true;
+                property <length> cw: (details.width - 2px) / 3;
+                MetricCell {
+                    x: 0px;
+                    width: details.cw;
+                    height: parent.height;
+                    label: "设计容量";
+                    value: root.bat_design_text;
+                    unit: root.bat_design_text != "—" ? "Wh" : "";
+                    sub: "出厂额定";
                 }
-                SwitchRow {
-                    label: "Fn 键锁";
-                    hint: "开启后 F1–F12 默认执行功能键";
-                    checked: root.fn_lock;
-                    ready: root.locks_ready;
-                    toggled => { root.toggle("fn_lock", root.fn_lock ? 0 : 1); }
+                Rectangle { x: details.cw; y: 16px; width: 1px; height: 54px; background: Tokens.line2; }
+                MetricCell {
+                    x: details.cw + 1px;
+                    width: details.cw;
+                    height: parent.height;
+                    label: "满充容量";
+                    value: root.bat_full_text;
+                    unit: root.bat_full_text != "—" ? "Wh" : "";
+                    sub: root.bat_gap_text;
                 }
-                SwitchRow {
-                    label: "Copilot 键锁";
-                    checked: root.copilot_lock;
-                    ready: root.locks_ready;
-                    toggled => { root.toggle("copilot_lock", root.copilot_lock ? 0 : 1); }
-                }
-                SwitchRow {
-                    label: "Turbo 模式";
-                    hint: "固件 Turbo 开关（GTPS / STPS）";
-                    checked: root.turbo;
-                    ready: root.locks_ready;
-                    show_divider: false;
-                    toggled => { root.toggle("turbo", root.turbo ? 0 : 1); }
+                Rectangle { x: 2 * details.cw + 1px; y: 16px; width: 1px; height: 54px; background: Tokens.line2; }
+                MetricCell {
+                    x: 2 * details.cw + 2px;
+                    width: details.cw;
+                    height: parent.height;
+                    label: "循环次数";
+                    value: root.bat_cycle_text;
+                    unit: root.bat_cycle_text != "—" ? "次" : "";
+                    sub: "充放电循环";
                 }
             }
+        }
+
+        Rectangle { vertical-stretch: 1; background: transparent; }
+            }
+            if root.page == 3 : VerticalLayout {
+                width: 100%;
+                spacing: 0px;
+
+        SectionHeader { title: "历史记录与告警"; hint: "近 10 分钟 · 每 2 秒采样一次"; }
+        Rectangle { height: 8px; vertical-stretch: 0; }
+        Rectangle {
+            height: history_layout.preferred-height;
+            border-radius: 14px;
+            background: Tokens.card;
+            border-width: 1px;
+            border-color: Tokens.line;
+            clip: true;
+            history_layout := VerticalLayout {
+                spacing: 4px;
+                padding-left: 18px;
+                padding-right: 18px;
+                padding-top: 12px;
+                padding-bottom: 12px;
+                HorizontalLayout {
+                    height: 88px;
+                    spacing: 18px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 4px;
+                        Text {
+                            text: "核心温度（0–100°C）";
+                            font-size: 11px;
+                            color: Tokens.muted;
+                        }
+                        Rectangle {
+                            height: 68px;
+                            background: Tokens.card2;
+                            border-radius: 8px;
+                            clip: true;
+                            for b[i] in root.temp_bars : Rectangle {
+                                x: i * (parent.width / 60);
+                                width: (parent.width / 60) - 1px;
+                                height: parent.height * b;
+                                y: parent.height - self.height;
+                                background: b >= 0.88 ? Tokens.red : Tokens.accent;
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 4px;
+                        Text {
+                            text: "风扇平均转速（0–6500 RPM）";
+                            font-size: 11px;
+                            color: Tokens.muted;
+                        }
+                        Rectangle {
+                            height: 68px;
+                            background: Tokens.card2;
+                            border-radius: 8px;
+                            clip: true;
+                            for b[i] in root.fan_bars : Rectangle {
+                                x: i * (parent.width / 60);
+                                width: (parent.width / 60) - 1px;
+                                height: parent.height * b;
+                                y: parent.height - self.height;
+                                background: Tokens.accent;
+                            }
+                        }
+                    }
+                }
+                Text {
+                    text: "每柱 10 秒均值 · 左 10 分钟前 → 右 现在 · 温度 ≥88°C 标红";
+                    font-size: 10.5px;
+                    color: Tokens.faint;
+                    overflow: elide;
+                }
+                Rectangle { height: 1px; background: Tokens.line2; }
+                Rectangle { height: 6px; vertical-stretch: 0; }
+                Text {
+                    text: "近期告警 · 最近 6 条";
+                    font-size: 11px;
+                    color: Tokens.muted;
+                }
+                if root.alert_items.length == 0 : Text {
+                    text: "暂无告警记录 · 高温 / 风扇停转 / 风扇回退 / 限充异常会记录在此";
+                    font-size: 11.5px;
+                    color: Tokens.faint;
+                }
+                for item in root.alert_items : Text {
+                    text: item;
+                    font-size: 11.5px;
+                    color: Tokens.fg2;
+                    overflow: elide;
+                }
+            }
+        }
+
+        Rectangle { height: 12px; vertical-stretch: 0; }
+                    }
         }
 
         VerticalLayout {
@@ -785,22 +2734,59 @@ export component App inherits Window {
             HorizontalLayout {
                 height: 34px;
                 alignment: space-between;
-                padding-left: 4px;
-                padding-right: 4px;
+                padding-left: 0px;
+                padding-right: 0px;
                 Text {
-                    text: root.status_text;
+                    text: root.busy ? "正在写入…" : root.status_text;
                     font-size: 11.5px;
-                    color: root.status_err ? Tokens.red : Tokens.muted;
+                    color: root.status_err ? Tokens.red : (root.busy ? Tokens.accent : Tokens.muted);
                     vertical-alignment: center;
+                    overflow: elide;
                 }
                 HorizontalLayout {
                     alignment: center;
-                    spacing: 12px;
-                    Text {
+                    spacing: 10px;
+                    if root.diag_open : Text {
                         text: "固件接口 " + root.ver_text;
                         font-size: 11.5px;
                         color: Tokens.faint;
                         vertical-alignment: center;
+                    }
+                    Rectangle {
+                        width: 62px;
+                        height: 24px;
+                        y: 5px;
+                        border-radius: 6px;
+                        background: (cfg_touch.has-hover || root.header_cfg_open) ? Tokens.pill_hover : transparent;
+                        Text {
+                            text: "显示项";
+                            font-size: 11.5px;
+                            color: root.header_cfg_open ? Tokens.fg : Tokens.muted;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        cfg_touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.header_cfg_open = !root.header_cfg_open; }
+                        }
+                    }
+                    Rectangle {
+                        width: 48px;
+                        height: 24px;
+                        y: 5px;
+                        border-radius: 6px;
+                        background: diag_touch.has-hover ? Tokens.pill_hover : transparent;
+                        Text {
+                            text: "诊断";
+                            font-size: 11.5px;
+                            color: Tokens.muted;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        diag_touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.diag_open = !root.diag_open; }
+                        }
                     }
                     Rectangle {
                         width: 66px;
@@ -816,9 +2802,150 @@ export component App inherits Window {
                             vertical-alignment: center;
                         }
                         refresh_touch := TouchArea {
+                            mouse-cursor: pointer;
                             clicked => { root.refresh(); }
                         }
                     }
+                }
+            }
+        }
+    }
+
+    if root.header_cfg_open : TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => { root.header_cfg_open = false; }
+    }
+
+    if root.header_cfg_open : Rectangle {
+        x: root.width - 28px - 440px;
+        y: root.height - 8px - 34px - 10px - 214px;
+        width: 440px;
+        height: 214px;
+        border-radius: 12px;
+        background: Tokens.card;
+        border-width: 1px;
+        border-color: Tokens.line;
+        drop-shadow-blur: 18px;
+        drop-shadow-color: #00000024;
+        drop-shadow-offset-y: 4px;
+        TouchArea { clicked => {} }
+        VerticalLayout {
+            padding-left: 14px;
+            padding-right: 14px;
+            padding-top: 12px;
+            padding-bottom: 10px;
+                spacing: 6px;
+            alignment: start;
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 8px;
+                    Text {
+                        text: "顶栏显示";
+                        height: 30px;
+                        font-size: 11.5px;
+                        font-weight: 600;
+                        color: Tokens.muted;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { horizontal-stretch: 1; background: transparent; }
+                    SegChoice {
+                        item_w: 54px;
+                        items: ["分组", "图标"];
+                        active: root.header_icon_style ? 1 : 0;
+                        picked(i) => {
+                            if (root.header_icon_style != (i == 1)) {
+                                root.header_icon_style = (i == 1);
+                                root.header_style_changed(root.header_icon_style);
+                            }
+                        }
+                    }
+            }
+                HorizontalLayout {
+                    spacing: 12px;
+                    alignment: start;
+                    VerticalLayout {
+                        width: 190px;
+                        spacing: 2px;
+                        Text {
+                            text: "关键指标";
+                            font-size: 11px;
+                            color: Tokens.faint;
+                        }
+                        CheckRow {
+                            label: "核心温度";
+                            checked: root.header_show_temp;
+                            toggled => {
+                                root.header_show_temp = !root.header_show_temp;
+                                root.header_cfg_changed(root.header_show_fan1, root.header_show_fan2, root.header_show_temp, root.header_show_battery, root.header_show_cpu, root.header_show_mem, root.header_show_power, root.header_show_display);
+                            }
+                        }
+                        CheckRow {
+                            label: "风扇 1";
+                            checked: root.header_show_fan1;
+                            toggled => {
+                                root.header_show_fan1 = !root.header_show_fan1;
+                                root.header_cfg_changed(root.header_show_fan1, root.header_show_fan2, root.header_show_temp, root.header_show_battery, root.header_show_cpu, root.header_show_mem, root.header_show_power, root.header_show_display);
+                            }
+                        }
+                        CheckRow {
+                            label: "风扇 2";
+                            checked: root.header_show_fan2;
+                            toggled => {
+                                root.header_show_fan2 = !root.header_show_fan2;
+                                root.header_cfg_changed(root.header_show_fan1, root.header_show_fan2, root.header_show_temp, root.header_show_battery, root.header_show_cpu, root.header_show_mem, root.header_show_power, root.header_show_display);
+                            }
+                        }
+                        CheckRow {
+                            label: "电池电量";
+                            checked: root.header_show_battery;
+                            toggled => {
+                                root.header_show_battery = !root.header_show_battery;
+                                root.header_cfg_changed(root.header_show_fan1, root.header_show_fan2, root.header_show_temp, root.header_show_battery, root.header_show_cpu, root.header_show_mem, root.header_show_power, root.header_show_display);
+                            }
+                        }
+                }
+                    Rectangle { width: 1px; background: Tokens.line2; }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+                        Text {
+                            text: "系统负载";
+                            font-size: 11px;
+                            color: Tokens.faint;
+                        }
+                        CheckRow {
+                            label: "CPU 占用";
+                            checked: root.header_show_cpu;
+                            toggled => {
+                                root.header_show_cpu = !root.header_show_cpu;
+                                root.header_cfg_changed(root.header_show_fan1, root.header_show_fan2, root.header_show_temp, root.header_show_battery, root.header_show_cpu, root.header_show_mem, root.header_show_power, root.header_show_display);
+                            }
+                        }
+                        CheckRow {
+                            label: "内存占用";
+                            checked: root.header_show_mem;
+                            toggled => {
+                                root.header_show_mem = !root.header_show_mem;
+                                root.header_cfg_changed(root.header_show_fan1, root.header_show_fan2, root.header_show_temp, root.header_show_battery, root.header_show_cpu, root.header_show_mem, root.header_show_power, root.header_show_display);
+                            }
+                        }
+                        CheckRow {
+                            label: "电池功耗";
+                            checked: root.header_show_power;
+                            toggled => {
+                                root.header_show_power = !root.header_show_power;
+                                root.header_cfg_changed(root.header_show_fan1, root.header_show_fan2, root.header_show_temp, root.header_show_battery, root.header_show_cpu, root.header_show_mem, root.header_show_power, root.header_show_display);
+                            }
+                        }
+                        CheckRow {
+                            label: "显示";
+                            checked: root.header_show_display;
+                            toggled => {
+                                root.header_show_display = !root.header_show_display;
+                                root.header_cfg_changed(root.header_show_fan1, root.header_show_fan2, root.header_show_temp, root.header_show_battery, root.header_show_cpu, root.header_show_mem, root.header_show_power, root.header_show_display);
+                            }
+                        }
                 }
             }
         }

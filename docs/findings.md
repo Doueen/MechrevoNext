@@ -248,6 +248,42 @@ ITE IT5571 EC（EC 版本 1.7.0）。
   - 深色：标题栏 RGB `(22, 22, 25)` == 页面背景 RGB `(22, 22, 25)`；
   - 浅色：标题栏 RGB `(245, 245, 247)` == 页面背景 RGB `(245, 245, 247)`。
 
+## 2026-12-31 托盘快捷操作 / 场景自动化 / 电池健康统计 / 历史与告警
+
+### 新增模块与 RPC
+
+- `mm-core`：`monitor.rs`（10 分钟历史环形缓冲 300×2s、充放电 Wh 累计 `ChargeStats`、告警规则与事件 `AlertTracker`）、`automation.rs`（`SceneConfig` 校验 + 4 秒防抖 `PowerDebounce`）；`battery.rs` 增加 `BatteryHealth`（`BatteryStaticData.DesignedCapacity`、`BatteryFullChargedCapacity.FullChargedCapacity`、`BatteryCycleCount.CycleCount`）。
+- `mmd`：`svc::Runtime` 取代裸 `snapshot_with_control`/`handle_request`，worker 循环 10ms tick：电池采样（900ms 节流）→ 充放电积分（30s 落盘）→ 健康度 60s 缓存 → 场景电源检查 1Hz（4s 防抖）→ 历史/告警 2s 采样（WMI 风扇 + 温度 + CPU + 功率）。
+- RPC：`scene_set`（写命令，纳入 Medium+ IL 校验）、`history`（只读，返回 samples + alert_events）；`state` 新增 `battery_health`、`battery_stats`、`scene`、`automation`、`alerts`、`history_interval_s`。
+- 持久化（`C:\ProgramData\MechrevoNext\`）：`scenes.json`、`battery_stats.json`、`alerts.json`（写入用 `.tmp` + rename 原子替换）。
+- 测试辅助环境变量：`MMD_PORT`、`MMD_DATA_DIR`、`MMD_NO_PM2`（跳过 PMC2，避免与在跑服务并发访问）、`MMUI_DAEMON`。
+
+### 实机验证（隔离实例，非管理员）
+
+- 非管理员直连 `OemWmi` 会 `Impersonation failed - Access denied (0x80041003)`，属预期；隔离实例以 `MMD_PORT=47322 MMD_NO_PM2=1 MMD_DATA_DIR=%TEMP%\mmdev` 运行，WMAA 字段为 null，其余传感器均为真实数据。
+- 真实 `battery_health`：`design_mwh=74978`、`full_charged_mwh=70532`、`health_pct=94.1`、`cycle_count=151`（次日复核 152）。
+- `battery_stats` 正常累计（放电 0.0021 → 0.15 Wh）；`history` 每 2s 产出样本（`interval_s=2`）。
+- `scene_set`：`perf_mode=3` 与 `fan_mode="manual"` 均被拒绝；合法配置写入 `scenes.json`，4 秒后 `automation` 出现 `last_applied_at` 与 `last_result="交流电源 → 风扇 自动"`；重启测试 daemon 后从 `scenes.json` 恢复并再次应用（日志 `scene applied: 交流电源 -> 风扇 自动`）。
+- UI（Slint）实测截图：场景自动化卡片、电池健康/充电统计卡片（94.1% / 75.0 Wh / 70.5 Wh / 152 次）、历史图表与告警列表、固定底栏状态行均正常；旧版单页滚动使用 `ScrollView`（已由下面的四分页替代）。
+
+### 踩坑：Slint 1.19 `ScrollView` 内容高度
+
+- 把多个卡片直接放进 `ScrollView { VerticalLayout { ... } }` 时，`Flickable` 的 `content-height` 只按直接布局子元素的 `min-height` 推导，卡片 `Rectangle` 的 min 贡献与 `preferred-height` 不一致，导致滚不到底、末尾区块被裁掉。
+- 解决办法：给内部 `VerticalLayout` 起 id，显式 `ScrollView { content-height: content_layout.preferred-height; ... }`；并用一个 `vertical-stretch: 1` 的外层 `Rectangle` 包住 `ScrollView`（`width/height: 100%`），避免 `ScrollView` 自身 `preferred-height: 100%` 把固定底栏挤出窗口。
+- 调试手段：临时 `in-out property <float>` 绑定 `content_layout.preferred-height / 1px` 等，通过 debug 构建的 `on_*` 回调 `eprintln!` 输出（`#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]` 只有 debug 构建带控制台）。
+
+### 掉帧定位与四分页改造（2026-12-31）
+
+- 旧长页在 150% DPI 下约 1376 logical px 高，超出窗口视口；软件渲染器滚动时整段视口重绘，真实拖拽滚动条只有约 15–25 FPS。
+- 用独立隐藏桌面 + 独立测试二进制复测（不占用交互桌面、不抢焦点）：连续拖动 8 秒时，渲染循环在修复后的分页版本中稳定 61–62 FPS；此前同条件隐藏桌面只证到历史模型/周期更新与布局相关的抖动，因此最终同时处理场景规模与更新路径。
+- `mmui` 改为「控制 / 自动化 / 状态 / 历史」四分页；Slint `if root.page == ...` 只实例化当前页，未显示页的卡片不进入每个渲染帧的 item 树。窗口 `preferred-height` 降到 700 px、`min-height` 600 px，四页在最小高度下都能直接放完，不再依赖长滚动条。
+- 历史图表改为 `VecModel` 原位 `set_row_data`（仅在值变化时通知），不每 2 秒重建 120 个 Repeater 节点；轮询线程通过页状态原子变量只在历史页拉 `/history`，切到历史页立即刷新。
+- 测试辅助：`MMUI_INSTANCE_MUTEX` 可覆盖单实例互斥锁；隐藏桌面基准用复制出的独立 `mmui-bench.exe`，避免与用户正在使用的 `mmui.exe` 抢占互斥锁或窗口。
+
+### 待部署
+
+- `C:\Program Files\MechrevoNext\` 内的 `mmd.exe`/`mmui.exe` 仍为旧版；需要管理员执行 `scripts\install.ps1` 重新安装后新功能才在真实服务上生效（服务在跑时二进制被锁，普通权限无法替换）。
+
 ## 2026-12-30 键盘背光逆向与落地（单色白光三档）
 
 ### 硬件类型与误区澄清

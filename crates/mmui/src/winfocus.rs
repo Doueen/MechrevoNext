@@ -1,6 +1,6 @@
 //! Single-instance guard and foreground helpers that never focus another app.
 
-use windows::core::w;
+use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
@@ -23,11 +23,17 @@ pub fn acquire_single_instance() -> Option<SingleInstanceGuard> {
     unsafe {
         const MUTEX_SYNCHRONIZE: windows::Win32::System::Threading::SYNCHRONIZATION_ACCESS_RIGHTS =
             windows::Win32::System::Threading::SYNCHRONIZATION_ACCESS_RIGHTS(0x00100000);
-        if let Ok(h) = OpenMutexW(MUTEX_SYNCHRONIZE, false, w!("Local\\MechrevoNextMmuiMutex")) {
+        let mutex_name: Vec<u16> = std::env::var("MMUI_INSTANCE_MUTEX")
+            .unwrap_or_else(|_| "Local\\MechrevoNextMmuiMutex".into())
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let mutex_name = PCWSTR(mutex_name.as_ptr());
+        if let Ok(h) = OpenMutexW(MUTEX_SYNCHRONIZE, false, mutex_name) {
             let _ = CloseHandle(h);
             return None;
         }
-        let h = CreateMutexW(None, true, w!("Local\\MechrevoNextMmuiMutex")).ok()?;
+        let h = CreateMutexW(None, true, mutex_name).ok()?;
         if h.0.is_null() {
             return None;
         }

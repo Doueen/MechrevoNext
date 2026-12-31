@@ -9,6 +9,7 @@
 
 mod proto {
     use serde_json::{json, Value};
+    use mm_core::automation::{validate_scene_config, SceneAction, SceneConfig};
     use mm_core::fan_curve::{validate_fixed_pwm, validate_points, FanCurvePoint, FanControl};
     use mm_core::pm2::validate_battery_limit;
 
@@ -78,7 +79,58 @@ mod proto {
     }
 
     pub fn is_write_cmd(cmd: &str) -> bool {
-        matches!(cmd, "set" | "fan_set" | "battery_set" | "kb_light_set")
+        matches!(
+            cmd,
+            "set" | "fan_set" | "battery_set" | "kb_light_set" | "scene_set"
+        )
+    }
+
+    /// Parse and validate a `scene_set` request.
+    /// `perf_mode`/`fan_mode` may be `null` (or omitted) to leave that knob untouched.
+    pub fn parse_scene(req: &Value) -> Result<SceneConfig, String> {
+        fn parse_action(req: &Value, key: &str) -> Result<SceneAction, String> {
+            let obj = req
+                .get(key)
+                .ok_or_else(|| format!("missing '{key}' object"))?;
+            if !obj.is_object() {
+                return Err(format!("'{key}' must be an object"));
+            }
+            let perf_mode = match obj.get("perf_mode") {
+                None | Some(Value::Null) => None,
+                Some(v) => {
+                    let n = v
+                        .as_u64()
+                        .ok_or_else(|| format!("{key}.perf_mode must be 1, 2 or null"))?;
+                    if n != 1 && n != 2 {
+                        return Err(format!("{key}.perf_mode must be 1 or 2 (got {n})"));
+                    }
+                    Some(n as u8)
+                }
+            };
+            let fan_mode = match obj.get("fan_mode") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(
+                    v.as_str()
+                        .ok_or_else(|| format!("{key}.fan_mode must be a string or null"))?
+                        .to_string(),
+                ),
+            };
+            Ok(SceneAction {
+                perf_mode,
+                fan_mode,
+            })
+        }
+        let enabled = req
+            .get("enabled")
+            .and_then(|v| v.as_bool())
+            .ok_or_else(|| "missing boolean 'enabled'".to_string())?;
+        let cfg = SceneConfig {
+            enabled,
+            ac: parse_action(req, "ac")?,
+            battery: parse_action(req, "battery")?,
+        };
+        validate_scene_config(&cfg)?;
+        Ok(cfg)
     }
 
     pub fn parse_kb_backlight(req: &Value) -> Result<u8, String> {
@@ -172,6 +224,45 @@ mod proto {
             assert!(parse_kb_backlight(&serde_json::json!({"level": "1"})).is_err());
             assert!(parse_kb_backlight(&serde_json::json!({})).is_err());
         }
+
+        #[test]
+        fn scene_validation() {
+            let ok = json!({
+                "cmd": "scene_set",
+                "enabled": true,
+                "ac": {"perf_mode": 2, "fan_mode": "performance"},
+                "battery": {"perf_mode": 1, "fan_mode": "quiet"}
+            });
+            let cfg = parse_scene(&ok).unwrap();
+            assert!(cfg.enabled);
+            assert_eq!(cfg.ac.perf_mode, Some(2));
+            assert_eq!(cfg.battery.fan_mode.as_deref(), Some("quiet"));
+
+            // null / omitted fields mean "leave that knob untouched"
+            let keep = json!({
+                "enabled": false,
+                "ac": {"perf_mode": null, "fan_mode": null},
+                "battery": {}
+            });
+            let cfg = parse_scene(&keep).unwrap();
+            assert!(!cfg.enabled);
+            assert!(cfg.ac.perf_mode.is_none() && cfg.ac.fan_mode.is_none());
+            assert!(cfg.battery.perf_mode.is_none() && cfg.battery.fan_mode.is_none());
+
+            for bad in [
+                json!({"ac": {"perf_mode": 1}, "battery": {}}),
+                json!({"enabled": true, "ac": {"perf_mode": 3}, "battery": {}}),
+                json!({"enabled": true, "ac": {"perf_mode": "2"}, "battery": {}}),
+                json!({"enabled": true, "ac": {"fan_mode": "manual"}, "battery": {}}),
+                json!({"enabled": true, "ac": {"fan_mode": 1}, "battery": {}}),
+                json!({"enabled": "yes", "ac": {}, "battery": {}}),
+                json!({"enabled": true, "ac": {}}),
+                json!({"enabled": true, "ac": [], "battery": {}}),
+            ] {
+                assert!(parse_scene(&bad).is_err(), "should reject {bad}");
+            }
+            assert!(is_write_cmd("scene_set"));
+        }
     }
 }
 
@@ -179,9 +270,10 @@ mod proto {
 mod svc {
     use std::io::{BufRead, BufReader, Write};
     use std::net::{TcpListener, TcpStream};
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use serde_json::{json, Value};
     use windows::Win32::Foundation::{CloseHandle, HANDLE};
@@ -199,11 +291,16 @@ mod svc {
     };
 
     use mm_core::sensors::CpuSampler;
-    use mm_core::battery::BatterySensor;
+    use mm_core::automation::{validate_scene_config, PowerDebounce, SceneAction, SceneConfig};
+    use mm_core::battery::{BatteryHealth, BatterySensor};
     use mm_core::fan_curve::{
         curve_pwm_at, should_fallback_to_auto, FanControl, FAN_TICK_INTERVAL_SECS,
     };
     use mm_core::kbbl::KbBacklight;
+    use mm_core::monitor::{
+        AlertEvent, AlertInput, AlertTracker, ChargeStats, HistoryBuffer, HistorySample,
+        HISTORY_INTERVAL_SECS, HISTORY_MAX_SAMPLES,
+    };
     use mm_core::pm2::{BatteryLimit, Inpoutx64, Pm2};
     use mm_core::state::SystemState;
     use mm_core::thermal::ThermalSensor;
@@ -214,6 +311,14 @@ mod svc {
     pub const SERVICE_NAME: &str = "mmd";
     pub const DISPLAY_NAME: &str = "Mechrevo Next Control Daemon";
     pub const PORT: u16 = 47321;
+
+    pub fn listen_port() -> u16 {
+        std::env::var("MMD_PORT")
+            .ok()
+            .and_then(|s| s.parse::<u16>().ok())
+            .filter(|p| *p > 0)
+            .unwrap_or(PORT)
+    }
 
     const MAX_LINE_LEN: usize = 64 * 1024;
     const MAX_CONNECTIONS: usize = 32;
@@ -232,7 +337,13 @@ mod svc {
 
     impl FanBatteryController {
         fn new() -> Self {
-            let pm2 = match Pm2::open() {
+            let pm2 = if std::env::var_os("MMD_NO_PM2").is_some() {
+                // Testing aid: run a second (development) daemon without touching PMC2,
+                // which must never be accessed concurrently by two processes.
+                log_error("pm2 disabled by MMD_NO_PM2");
+                None
+            } else {
+                match Pm2::open() {
                 Ok(mut p) => {
                     // Startup safety net: never assume EC is in auto fan mode.
                     // If a previous mmd instance was killed (Task Manager / power
@@ -248,6 +359,7 @@ mod svc {
                 Err(e) => {
                     log_error(&format!("pm2 open failed: {e:#}"));
                     None
+                }
                 }
             };
             Self {
@@ -457,40 +569,577 @@ mod svc {
         }
     }
 
-    fn snapshot_with_control(
-        w: Option<&OemWmi>,
-        thermal: Option<&ThermalSensor>,
-        cpu: &mut CpuSampler,
-        ctrl: &FanBatteryController,
-        batt: Option<&BatterySensor>,
-        last_batt: &mut Option<(f32, bool, bool, f32, Instant)>,
-    ) -> Value {
-        let mut st = SystemState::collect(w, thermal, cpu);
-        let need_batt = last_batt
-            .as_ref()
-            .map(|b| b.4.elapsed() >= Duration::from_millis(900))
-            .unwrap_or(true);
-        if need_batt {
-            if let Some(bs) = batt {
-                if let Ok((pw, chg, dis, v)) = bs.sample() {
-                    *last_batt = Some((pw, chg, dis, v, Instant::now()));
+    fn data_dir() -> PathBuf {
+        if let Ok(d) = std::env::var("MMD_DATA_DIR") {
+            if !d.is_empty() {
+                return PathBuf::from(d);
+            }
+        }
+        PathBuf::from(r"C:\ProgramData\MechrevoNext")
+    }
+
+    fn load_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+        let txt = std::fs::read_to_string(path).ok()?;
+        serde_json::from_str(&txt).ok()
+    }
+
+    fn save_json<T: serde::Serialize>(path: &Path, value: &T) -> bool {
+        let Ok(txt) = serde_json::to_string_pretty(value) else {
+            return false;
+        };
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let tmp = path.with_extension("tmp");
+        if std::fs::write(&tmp, txt).is_err() {
+            return false;
+        }
+        std::fs::rename(&tmp, path).is_ok()
+    }
+
+    fn unix_now() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+    }
+
+    fn local_time() -> (String, String) {
+        unsafe {
+            let st = windows::Win32::System::SystemInformation::GetLocalTime();
+            (
+                format!("{:04}-{:02}-{:02}", st.wYear, st.wMonth, st.wDay),
+                format!("{:02}:{:02}:{:02}", st.wHour, st.wMinute, st.wSecond),
+            )
+        }
+    }
+
+    fn local_date() -> String {
+        local_time().0
+    }
+
+    fn round1(v: f32) -> f32 {
+        (v * 10.0).round() / 10.0
+    }
+
+    fn describe_scene_action(a: &SceneAction) -> String {
+        let mut parts = Vec::new();
+        if let Some(m) = a.perf_mode {
+            parts.push(if m == 2 { "高性能模式" } else { "标准模式" }.to_string());
+        }
+        if let Some(f) = a.fan_mode.as_deref() {
+            parts.push(format!(
+                "风扇 {}",
+                match f {
+                    "auto" => "自动",
+                    "quiet" => "静音",
+                    "balanced" => "均衡",
+                    "performance" => "高性能",
+                    other => other,
+                }
+            ));
+        }
+        if parts.is_empty() {
+            "不执行任何操作".into()
+        } else {
+            parts.join(" + ")
+        }
+    }
+
+    struct Runtime {
+        wmi: Option<OemWmi>,
+        thermal: Option<ThermalSensor>,
+        cpu: CpuSampler,
+        ctrl: FanBatteryController,
+        batt: Option<BatterySensor>,
+        last_batt: Option<(f32, bool, bool, f32, Instant)>,
+        health: Option<BatteryHealth>,
+        last_health_at: Option<Instant>,
+        stats: ChargeStats,
+        stats_dirty: bool,
+        last_stats_save: Instant,
+        last_stats_tick: Instant,
+        history: HistoryBuffer,
+        alerts: AlertTracker,
+        alerts_dirty: bool,
+        scene: SceneConfig,
+        scene_debounce: PowerDebounce,
+        scene_applied_for: Option<bool>,
+        scene_last_ac: Option<bool>,
+        scene_last_applied_at: Option<String>,
+        scene_last_result: Option<String>,
+        scene_last_error: Option<String>,
+        last_monitor_at: Instant,
+        last_scene_check: Instant,
+        last_idle_sample: Instant,
+    }
+
+    impl Runtime {
+        fn new() -> Self {
+            let wmi = match OemWmi::connect() {
+                Ok(w) => Some(w),
+                Err(e) => {
+                    log_error(&format!("OemWmi connect failed: {e:#}"));
+                    None
+                }
+            };
+            let thermal = ThermalSensor::new().ok();
+            let ctrl = FanBatteryController::new();
+            let batt = BatterySensor::new().ok();
+            let now = Instant::now();
+            let dir = data_dir();
+            let today = local_date();
+            let stats: ChargeStats = load_json(&dir.join("battery_stats.json"))
+                .filter(|s: &ChargeStats| {
+                    s.total_charged_wh.is_finite()
+                        && s.total_discharged_wh.is_finite()
+                        && s.total_charged_wh >= 0.0
+                        && s.total_discharged_wh >= 0.0
+                })
+                .unwrap_or_else(|| ChargeStats::new(&today));
+            let mut alerts = AlertTracker::new();
+            if let Some(events) = load_json::<Vec<AlertEvent>>(&dir.join("alerts.json")) {
+                alerts.load_events(events);
+            }
+            let scene = load_json::<SceneConfig>(&dir.join("scenes.json"))
+                .filter(|c| validate_scene_config(c).is_ok())
+                .unwrap_or_default();
+            Self {
+                wmi,
+                thermal,
+                cpu: CpuSampler::new(),
+                ctrl,
+                batt,
+                last_batt: None,
+                health: None,
+                last_health_at: None,
+                stats,
+                stats_dirty: false,
+                last_stats_save: now,
+                last_stats_tick: now,
+                history: HistoryBuffer::new(HISTORY_MAX_SAMPLES),
+                alerts,
+                alerts_dirty: false,
+                scene,
+                scene_debounce: PowerDebounce::default(),
+                scene_applied_for: None,
+                scene_last_ac: None,
+                scene_last_applied_at: None,
+                scene_last_result: None,
+                scene_last_error: None,
+                last_monitor_at: now - Duration::from_secs(HISTORY_INTERVAL_SECS),
+                last_scene_check: now - Duration::from_secs(1),
+                last_idle_sample: now - Duration::from_secs(1),
+            }
+        }
+
+        fn refresh_battery(&mut self) {
+            let need = self
+                .last_batt
+                .as_ref()
+                .map(|b| b.4.elapsed() >= Duration::from_millis(900))
+                .unwrap_or(true);
+            if need {
+                if let Some(bs) = self.batt.as_ref() {
+                    if let Ok((pw, chg, dis, v)) = bs.sample() {
+                        self.last_batt = Some((pw, chg, dis, v, Instant::now()));
+                    }
                 }
             }
         }
-        if let Some((pw, chg, dis, v, _)) = last_batt.as_ref() {
-            st.battery_power_w = Some(*pw);
-            st.battery_voltage_v = Some(*v);
-            st.battery_power_state = Some(if *dis {
-                "电池放电".to_string()
-            } else if *chg {
-                "正在充电".to_string()
-            } else {
-                "未充电 / 已限充".to_string()
-            });
+
+        fn save_stats(&mut self) {
+            if save_json(&data_dir().join("battery_stats.json"), &self.stats.rounded()) {
+                self.stats_dirty = false;
+            }
+            self.last_stats_save = Instant::now();
         }
-        let mut v = serde_json::to_value(&st).unwrap_or(Value::Null);
-        ctrl.attach_to_json(&mut v);
-        v
+
+        fn snapshot(&mut self) -> Value {
+            let mut st = SystemState::collect(
+                self.wmi.as_ref(),
+                self.thermal.as_ref(),
+                &mut self.cpu,
+            );
+            self.refresh_battery();
+            if let Some((pw, chg, dis, v, _)) = self.last_batt.as_ref() {
+                st.battery_power_w = Some(*pw);
+                st.battery_voltage_v = Some(*v);
+                st.battery_power_state = Some(if *dis {
+                    "电池放电".to_string()
+                } else if *chg {
+                    "正在充电".to_string()
+                } else {
+                    "未充电 / 已限充".to_string()
+                });
+            }
+            let mut v = serde_json::to_value(&st).unwrap_or(Value::Null);
+            self.ctrl.attach_to_json(&mut v);
+            if let Value::Object(ref mut m) = v {
+                m.insert(
+                    "battery_health".into(),
+                    serde_json::to_value(&self.health).unwrap_or(Value::Null),
+                );
+                m.insert(
+                    "battery_stats".into(),
+                    serde_json::to_value(&self.stats.rounded()).unwrap_or(Value::Null),
+                );
+                m.insert(
+                    "scene".into(),
+                    serde_json::to_value(&self.scene).unwrap_or(Value::Null),
+                );
+                m.insert(
+                    "automation".into(),
+                    json!({
+                        "enabled": self.scene.enabled,
+                        "current_source": self.scene_last_ac.map(|a| if a { "ac" } else { "battery" }),
+                        "last_applied_at": self.scene_last_applied_at,
+                        "last_result": self.scene_last_result,
+                        "last_error": self.scene_last_error,
+                    }),
+                );
+                m.insert(
+                    "alerts".into(),
+                    serde_json::to_value(&self.alerts.active).unwrap_or(Value::Null),
+                );
+                m.insert("history_interval_s".into(), json!(HISTORY_INTERVAL_SECS));
+            }
+            v
+        }
+
+        fn tick(&mut self) {
+            self.ctrl.tick(self.thermal.as_ref());
+            self.refresh_battery();
+
+            let now = Instant::now();
+            let dt = now.duration_since(self.last_stats_tick).as_secs_f64();
+            self.last_stats_tick = now;
+            if let Some((pw, chg, dis, _v, _at)) = self.last_batt {
+                let today = local_date();
+                self.stats.observe(&today, pw, chg, dis, dt);
+                self.stats_dirty = true;
+            }
+            if self.stats_dirty && now.duration_since(self.last_stats_save) >= Duration::from_secs(30)
+            {
+                self.save_stats();
+            }
+
+            if self
+                .last_health_at
+                .map(|t| t.elapsed() >= Duration::from_secs(60))
+                .unwrap_or(true)
+            {
+                if let Some(bs) = self.batt.as_ref() {
+                    if let Ok(h) = bs.health() {
+                        self.health = Some(h);
+                    }
+                }
+                self.last_health_at = Some(now);
+            }
+
+            // Keep the delta-based CPU sampler warm even when idle.
+            if self.last_idle_sample.elapsed() >= Duration::from_secs(1) {
+                let _ = self.cpu.sample();
+                self.last_idle_sample = now;
+            }
+
+            if self.last_scene_check.elapsed() >= Duration::from_secs(1) {
+                self.last_scene_check = now;
+                if let Some(p) = mm_core::sensors::power() {
+                    self.scene_check(p.ac_online, now);
+                }
+            }
+
+            if self.last_monitor_at.elapsed() >= Duration::from_secs(HISTORY_INTERVAL_SECS) {
+                self.last_monitor_at = now;
+                self.monitor_tick();
+            }
+        }
+
+        fn scene_check(&mut self, ac: bool, now: Instant) {
+            self.scene_last_ac = Some(ac);
+            let Some(stable) = self.scene_debounce.observe(ac, now) else {
+                return;
+            };
+            if !self.scene.enabled {
+                self.scene_applied_for = Some(stable);
+                return;
+            }
+            if self.scene_applied_for == Some(stable) {
+                return;
+            }
+            let action = self.scene.action_for(stable).clone();
+            let res = self.apply_scene_action(&action);
+            self.scene_applied_for = Some(stable);
+            let (_, hms) = local_time();
+            self.scene_last_applied_at = Some(hms);
+            let source = if stable { "交流电源" } else { "电池供电" };
+            match res {
+                Ok(()) => {
+                    let desc = describe_scene_action(&action);
+                    self.scene_last_result = Some(format!("{source} → {desc}"));
+                    self.scene_last_error = None;
+                    log_error(&format!("scene applied: {source} -> {desc}"));
+                }
+                Err(e) => {
+                    self.scene_last_result = Some("应用失败".into());
+                    self.scene_last_error = Some(e.clone());
+                    log_error(&format!("scene apply failed ({source}): {e}"));
+                }
+            }
+        }
+
+        fn apply_scene_action(&mut self, action: &SceneAction) -> Result<(), String> {
+            let mut errors = Vec::new();
+            if let Some(mode) = action.perf_mode {
+                match self.wmi.as_ref() {
+                    Some(w) => {
+                        let cur = w.perf_mode_code().ok();
+                        if cur != Some(mode) {
+                            if let Err(e) = w.set_perf_mode(mode) {
+                                errors.push(format!("性能模式: {e:#}"));
+                            }
+                        }
+                    }
+                    None => errors.push("性能模式: 固件接口不可用".into()),
+                }
+            }
+            if let Some(name) = action.fan_mode.as_deref() {
+                if self.ctrl.mode_label() != name {
+                    let control = if name == "auto" {
+                        Some(FanControl::Auto)
+                    } else {
+                        mm_core::fan_curve::preset_curve(name)
+                            .map(|points| FanControl::Curve { points })
+                    };
+                    match control {
+                        Some(c) => {
+                            if let Err(e) = self.ctrl.set_fan(c, self.thermal.as_ref()) {
+                                errors.push(format!("风扇模式: {e}"));
+                            }
+                        }
+                        None => errors.push(format!("风扇模式: 未知模式 {name}")),
+                    }
+                }
+            }
+            if errors.is_empty() {
+                Ok(())
+            } else {
+                Err(errors.join("；"))
+            }
+        }
+
+        fn monitor_tick(&mut self) {
+            let temp = self.ctrl.last_temp_c;
+            let (fan1, fan2) = match self.wmi.as_ref() {
+                Some(w) => (w.fan_rpm(0).ok(), w.fan_rpm(1).ok()),
+                None => (None, None),
+            };
+            let cpu = self.cpu.sample();
+            let power = self.last_batt.map(|b| b.0);
+            let now_secs = unix_now();
+            self.history.push(HistorySample {
+                t: now_secs,
+                temp_c: temp.map(round1),
+                fan1,
+                fan2,
+                cpu_pct: cpu.map(round1),
+                power_w: power.map(round1),
+            });
+            self.evaluate_alerts(fan1, fan2, now_secs);
+        }
+
+        fn evaluate_alerts(&mut self, fan1: Option<u16>, fan2: Option<u16>, now: u64) {
+            let power = mm_core::sensors::power();
+            let pct = power.as_ref().map(|p| p.battery_percent).unwrap_or(0);
+            let charging = power.as_ref().map(|p| p.charging).unwrap_or(false);
+            let (limit_enabled, limit_lower) = match self.ctrl.battery_cache {
+                Some(b) => (b.enabled, b.lower),
+                None => (false, 0),
+            };
+            let input = AlertInput {
+                temp_c: self.ctrl.last_temp_c,
+                fan_mode: self.ctrl.mode_label().to_string(),
+                fan1,
+                fan2,
+                fan_fallback: self.ctrl.fan_fallback.clone(),
+                battery_limit_enabled: limit_enabled,
+                battery_limit_lower: limit_lower,
+                battery_pct: pct,
+                charging,
+                power_w: self.last_batt.map(|b| b.0),
+            };
+            let events = self.alerts.evaluate(&input, now);
+            if !events.is_empty() {
+                for ev in &events {
+                    log_error(&format!("alert {} [{}]: {}", ev.kind, ev.id, ev.text));
+                }
+                self.alerts_dirty = true;
+                if save_json(&data_dir().join("alerts.json"), &self.alerts.events()) {
+                    self.alerts_dirty = false;
+                }
+            }
+        }
+
+        fn finish(&mut self, result: Result<(), String>) -> Value {
+            self.ctrl.tick(self.thermal.as_ref());
+            let mut v = self.snapshot();
+            if let Value::Object(ref mut m) = v {
+                m.insert("ok".into(), Value::Bool(result.is_ok()));
+                if let Err(e) = result {
+                    m.insert("error".into(), Value::String(e));
+                }
+            }
+            v
+        }
+
+        fn handle(&mut self, req: &Value, trusted_writer: bool) -> Value {
+            let cmd = req.get("cmd").and_then(|v| v.as_str()).unwrap_or("");
+            match cmd {
+                "ping" => json!({"ok": true, "pong": true}),
+                "state" => {
+                    self.ctrl.tick(self.thermal.as_ref());
+                    let mut v = self.snapshot();
+                    if let Value::Object(ref mut m) = v {
+                        m.insert("ok".into(), Value::Bool(true));
+                    }
+                    v
+                }
+                "history" => json!({
+                    "ok": true,
+                    "interval_s": HISTORY_INTERVAL_SECS,
+                    "samples": self.history.samples(),
+                    "alert_events": self.alerts.events(),
+                }),
+                "scene_set" => {
+                    if !trusted_writer {
+                        return proto::error_value(
+                            "scene_set denied: client process is not at Medium+ integrity level",
+                        );
+                    }
+                    let cfg = match proto::parse_scene(req) {
+                        Ok(c) => c,
+                        Err(e) => return proto::error_value(e),
+                    };
+                    if let Err(e) = validate_scene_config(&cfg) {
+                        return proto::error_value(e);
+                    }
+                    self.scene = cfg;
+                    let saved = save_json(&data_dir().join("scenes.json"), &self.scene);
+                    self.scene_debounce.reset();
+                    self.scene_applied_for = None;
+                    self.scene_last_result = None;
+                    self.scene_last_error = None;
+                    let mut v = self.snapshot();
+                    if let Value::Object(ref mut m) = v {
+                        m.insert("ok".into(), Value::Bool(saved));
+                        if !saved {
+                            m.insert(
+                                "error".into(),
+                                Value::String("场景配置保存失败（scenes.json）".into()),
+                            );
+                        }
+                    }
+                    v
+                }
+                "fan_set" => {
+                    if !trusted_writer {
+                        return proto::error_value(
+                            "fan_set denied: client process is not at Medium+ integrity level",
+                        );
+                    }
+                    let parsed = match proto::parse_fan_control(req) {
+                        Ok(c) => c,
+                        Err(e) => return proto::error_value(e),
+                    };
+                    let result = self.ctrl.set_fan(parsed, self.thermal.as_ref());
+                    self.finish(result)
+                }
+                "battery_set" => {
+                    if !trusted_writer {
+                        return proto::error_value(
+                            "battery_set denied: client process is not at Medium+ integrity level",
+                        );
+                    }
+                    let parsed = match proto::parse_battery_set(req) {
+                        Ok(p) => p,
+                        Err(e) => return proto::error_value(e),
+                    };
+                    let result = self.ctrl.set_battery(parsed).map(|_| ());
+                    self.finish(result)
+                }
+                "kb_light_set" => {
+                    if !trusted_writer {
+                        return proto::error_value(
+                            "kb_light_set denied: client process is not at Medium+ integrity level",
+                        );
+                    }
+                    let level = match proto::parse_kb_backlight(req) {
+                        Ok(l) => l,
+                        Err(e) => return proto::error_value(e),
+                    };
+                    let result = match self.ctrl.kbbl.as_mut() {
+                        Some(k) => k
+                            .set_level(level)
+                            .map(|_| ())
+                            .map_err(|e| format!("{e:#}")),
+                        None => Err("kb_backlight H2RAM channel not available".to_string()),
+                    };
+                    self.finish(result)
+                }
+                "set" => {
+                    let parsed = match proto::parse_set(req) {
+                        Ok(p) => p,
+                        Err(e) => return proto::error_value(e),
+                    };
+                    if !trusted_writer {
+                        return proto::error_value(
+                            "set denied: client process is not at Medium+ integrity level",
+                        );
+                    }
+                    let (target, value) = parsed;
+                    let r = {
+                        let Some(w) = self.wmi.as_ref() else {
+                            return json!({"ok": false, "error": "wmi not available"});
+                        };
+                        match target {
+                            "perf_mode" => w.set_perf_mode(value),
+                            "win_lock" => w.set_win_lock(value != 0),
+                            "fn_lock" => w.set_fn_lock(value != 0),
+                            "copilot_lock" => w.set_copilot_lock(value != 0),
+                            "turbo" => w.set_turbo_state(value != 0),
+                            _ => return proto::error_value(format!("unknown target: {target}")),
+                        }
+                    };
+                    if r.is_ok() {
+                        self.ctrl.tick(self.thermal.as_ref());
+                    }
+                    let mut v = self.snapshot();
+                    if let Value::Object(ref mut m) = v {
+                        m.insert("ok".into(), Value::Bool(r.is_ok()));
+                        if let Err(e) = r {
+                            m.insert("error".into(), Value::String(format!("{e:#}")));
+                        }
+                    }
+                    v
+                }
+                _ => proto::error_value(format!("unknown cmd: {cmd}")),
+            }
+        }
+    }
+
+    impl Drop for Runtime {
+        fn drop(&mut self) {
+            if self.stats_dirty {
+                let _ = save_json(
+                    &data_dir().join("battery_stats.json"),
+                    &self.stats.rounded(),
+                );
+            }
+            if self.alerts_dirty {
+                let _ = save_json(&data_dir().join("alerts.json"), &self.alerts.events());
+            }
+        }
     }
 
     pub fn log_error(msg: &str) {
@@ -613,128 +1262,6 @@ mod svc {
             return false;
         };
         is_medium_or_higher_client(pid)
-    }
-
-    fn handle_request(
-        w: Option<&OemWmi>,
-        thermal: Option<&ThermalSensor>,
-        cpu: &mut CpuSampler,
-        ctrl: &mut FanBatteryController,
-        batt: Option<&BatterySensor>,
-        last_batt: &mut Option<(f32, bool, bool, f32, Instant)>,
-        req: &Value,
-        trusted_writer: bool,
-    ) -> Value {
-        let cmd = req.get("cmd").and_then(|v| v.as_str()).unwrap_or("");
-        match cmd {
-            "ping" => json!({"ok": true, "pong": true}),
-            "state" => {
-                ctrl.tick(thermal);
-                let mut v = snapshot_with_control(w, thermal, cpu, ctrl, batt, last_batt);
-                if let Value::Object(ref mut m) = v {
-                    m.insert("ok".into(), Value::Bool(true));
-                }
-                v
-            }
-            "fan_set" => {
-                if !trusted_writer {
-                    return proto::error_value("fan_set denied: client process is not at Medium+ integrity level");
-                }
-                let parsed = match proto::parse_fan_control(req) {
-                    Ok(c) => c,
-                    Err(e) => return proto::error_value(e),
-                };
-                let result = ctrl.set_fan(parsed, thermal);
-                ctrl.tick(thermal);
-                let mut v = snapshot_with_control(w, thermal, cpu, ctrl, batt, last_batt);
-                if let Value::Object(ref mut m) = v {
-                    m.insert("ok".into(), Value::Bool(result.is_ok()));
-                    if let Err(e) = result {
-                        m.insert("error".into(), Value::String(e));
-                    }
-                }
-                v
-            }
-            "battery_set" => {
-                if !trusted_writer {
-                    return proto::error_value("battery_set denied: client process is not at Medium+ integrity level");
-                }
-                let parsed = match proto::parse_battery_set(req) {
-                    Ok(p) => p,
-                    Err(e) => return proto::error_value(e),
-                };
-                let result = ctrl.set_battery(parsed);
-                let mut v = snapshot_with_control(w, thermal, cpu, ctrl, batt, last_batt);
-                if let Value::Object(ref mut m) = v {
-                    m.insert("ok".into(), Value::Bool(result.is_ok()));
-                    if let Err(e) = result {
-                        m.insert("error".into(), Value::String(e));
-                    }
-                }
-                v
-            }
-            "kb_light_set" => {
-                if !trusted_writer {
-                    return proto::error_value(
-                        "kb_light_set denied: client process is not at Medium+ integrity level",
-                    );
-                }
-                let level = match proto::parse_kb_backlight(req) {
-                    Ok(l) => l,
-                    Err(e) => return proto::error_value(e),
-                };
-                let result = match ctrl.kbbl.as_mut() {
-                    Some(k) => k.set_level(level).map(|_| ()).map_err(|e| format!("{e:#}")),
-                    None => Err("kb_backlight H2RAM channel not available".to_string()),
-                };
-                let mut v = snapshot_with_control(w, thermal, cpu, ctrl, batt, last_batt);
-                if let Value::Object(ref mut m) = v {
-                    m.insert("ok".into(), Value::Bool(result.is_ok()));
-                    if let Err(e) = result {
-                        m.insert("error".into(), Value::String(e));
-                    }
-                }
-                v
-            }
-            "set" => {
-                let Ok((target, value)) = proto::parse_set(req) else {
-                    return proto::error_value(proto::parse_set(req).unwrap_err());
-                };
-                if !trusted_writer {
-                    return proto::error_value("set denied: client process is not at Medium+ integrity level");
-                }
-                let Some(w) = w else {
-                    return json!({"ok": false, "error": "wmi not available"});
-                };
-                let r = match target {
-                    "perf_mode" => w.set_perf_mode(value),
-                    "win_lock" => w.set_win_lock(value != 0),
-                    "fn_lock" => w.set_fn_lock(value != 0),
-                    "copilot_lock" => w.set_copilot_lock(value != 0),
-                    "turbo" => w.set_turbo_state(value != 0),
-                    _ => return proto::error_value(format!("unknown target: {target}")),
-                };
-                match r {
-                    Ok(()) => {
-                        ctrl.tick(thermal);
-                        let mut v = snapshot_with_control(Some(w), thermal, cpu, ctrl, batt, last_batt);
-                        if let Value::Object(ref mut m) = v {
-                            m.insert("ok".into(), Value::Bool(true));
-                        }
-                        v
-                    }
-                    Err(e) => {
-                        let mut v = snapshot_with_control(Some(w), thermal, cpu, ctrl, batt, last_batt);
-                        if let Value::Object(ref mut m) = v {
-                            m.insert("ok".into(), Value::Bool(false));
-                            m.insert("error".into(), Value::String(format!("{e:#}")));
-                        }
-                        v
-                    }
-                }
-            }
-            _ => proto::error_value(format!("unknown cmd: {cmd}")),
-        }
     }
 
     enum Job {
@@ -865,8 +1392,9 @@ mod svc {
     }
 
     pub fn run_loop(stop: Arc<AtomicBool>) -> Result<(), String> {
-        let listener = TcpListener::bind(("127.0.0.1", PORT))
-            .map_err(|e| format!("bind 127.0.0.1:{PORT} failed: {e}"))?;
+        let port = listen_port();
+        let listener = TcpListener::bind(("127.0.0.1", port))
+            .map_err(|e| format!("bind 127.0.0.1:{port} failed: {e}"))?;
         let _ = listener.set_nonblocking(true);
 
         // Single worker thread owns COM/WMI; connections are served concurrently
@@ -875,34 +1403,17 @@ mod svc {
         let (tx, rx) = std::sync::mpsc::channel::<Job>();
         let stop_worker = stop.clone();
         let worker = std::thread::spawn(move || {
-            let wmi = match OemWmi::connect() {
-                Ok(w) => Some(w),
-                Err(e) => {
-                    eprintln!("mmd: OemWmi connect failed: {e:#}");
-                    None
-                }
-            };
-            let thermal = ThermalSensor::new().ok();
-            let mut cpu = CpuSampler::new();
-            let mut ctrl = FanBatteryController::new();
-            let batt = BatterySensor::new().ok();
-            let mut last_batt: Option<(f32, bool, bool, f32, Instant)> = None;
-            let mut last_idle_sample = Instant::now() - Duration::from_secs(1);
+            let mut rt = Runtime::new();
             loop {
                 while let Ok(job) = rx.try_recv() {
                     let Job::Req { req, trusted_writer, reply } = job;
-                    let resp = handle_request(wmi.as_ref(), thermal.as_ref(), &mut cpu, &mut ctrl, batt.as_ref(), &mut last_batt, &req, trusted_writer);
+                    let resp = rt.handle(&req, trusted_writer);
                     let _ = reply.send(resp);
                 }
                 if stop_worker.load(Ordering::SeqCst) {
                     break;
                 }
-                ctrl.tick(thermal.as_ref());
-                // Keep the delta-based CPU sampler warm even when idle.
-                if last_idle_sample.elapsed() >= Duration::from_secs(1) {
-                    let _ = cpu.sample();
-                    last_idle_sample = Instant::now();
-                }
+                rt.tick();
                 std::thread::sleep(Duration::from_millis(10));
             }
         });
@@ -1155,7 +1666,10 @@ fn main() {
         }
         Some("run") => {
             let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            println!("mmd console mode on 127.0.0.1:{} (Ctrl+C to stop)", svc::PORT);
+            println!(
+                "mmd console mode on 127.0.0.1:{} (Ctrl+C to stop)",
+                svc::listen_port()
+            );
             if let Err(e) = svc::run_loop(stop) {
                 eprintln!("mmd: {e}");
                 std::process::exit(1);
