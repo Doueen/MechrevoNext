@@ -59,6 +59,21 @@ powershell -ExecutionPolicy Bypass -File scripts\install.ps1   # 需管理员
 
 卸载：`powershell -ExecutionPolicy Bypass -File scripts\uninstall.ps1`（需管理员）。
 
+### 单文件安装器
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
+```
+
+生成 `dist\MechrevoNext-Setup.exe`（约 10 MB），内嵌 `mmd.exe` / `mmui.exe` / `mmctl.exe`，
+双击即可安装或覆盖升级（自动请求 UAC，停旧服务、替换文件、重新注册服务与登录自启并启动托盘）。
+
+```powershell
+.\dist\MechrevoNext-Setup.exe /uninstall   # 卸载（停服务 + 删除安装目录 + 清除登录自启）
+.\dist\MechrevoNext-Setup.exe /extract DIR # 只解出三个二进制（无需管理员，便于校验）
+.\dist\MechrevoNext-Setup.exe /silent      # 静默模式，不弹结果对话框
+```
+
 ### 手动运行
 
 ```sh
@@ -95,10 +110,27 @@ powershell -ExecutionPolicy Bypass -File scripts\install.ps1   # 需管理员
 {"cmd":"ping"}
 ```
 
+`scene_set` 还支持可选的 `schedules` 与 `processes` 数组（省略时保留现有规则）：
+
+```json
+{"cmd":"scene_set","enabled":true,"ac":{},"battery":{},
+ "schedules":[{"enabled":true,"days":31,"start":"22:00","end":"07:00",
+               "action":{"perf_mode":1,"fan_mode":"quiet"}}],
+ "processes":[{"enabled":true,"process":"game.exe",
+               "action":{"perf_mode":2,"fan_mode":"performance"}}]}
+```
+
+`days` 是周一为 bit0 的 7 位掩码（31=工作日，96=周末，127=每天）；`end <= start` 表示跨午夜。
+规则优先级：**进程触发 > 计划任务 > 电源场景**；触发条件消失后自动回落到下一优先级。
+状态快照新增 `automation.trigger`（当前生效来源）与 `recent_alert_events`（最近 8 条新告警，
+供托盘端去重后推送 Windows 通知）。
+
 ### 界面与自动化功能
 
 - **托盘快捷操作**：托盘右键菜单直接切换性能模式、风扇模式、电池限充（关/60%/80%/90%）、键盘背光与主题；托盘 tooltip 显示当前模式与温度（有告警时优先显示告警）。
 - **场景自动化**：接通电源 / 使用电池切换稳定 4 秒后，自动应用对应的性能模式与风扇预设（默认关闭，可在「场景自动化」卡片开关与修改）。配置持久化在 `C:\ProgramData\MechrevoNext\scenes.json`。
+- **计划任务与进程触发**：在「自动化」页按时间段（每天 / 工作日 / 周末，支持跨午夜）或按进程名（如 `game.exe`）添加规则；进程规则优先于计划，计划优先于电源场景，条件消失后自动回落。
+- **Windows 通知**：高温、风扇停转、风扇回退、限充异常等新告警由托盘进程（用户会话）通过系统 Toast 推送，重启托盘不会重放旧告警。
 - **电池健康与充电统计**：`root\WMI` 读取设计容量、满充容量、循环次数与健康度；按实测充放电功率积分得到今日与累计的充电/放电 Wh，持久化在 `battery_stats.json`。
 - **历史记录与告警**：10 分钟温度/风扇/CPU/电池功率历史柱状图；告警规则为高温（≥88°C）、软件风扇模式下风扇停转（<300 RPM）、风扇控制自动回退、限充疑似未生效（达到停止阈值仍 >2 W 充电）；告警事件记录在 `alerts.json` 并写入 `mmd.log`。
 - **分页界面**：控制、自动化、状态、历史四页按需实例化；历史模型原位更新，移除历史轮询对非历史页的干扰。

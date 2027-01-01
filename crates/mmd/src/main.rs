@@ -9,7 +9,9 @@
 
 mod proto {
     use serde_json::{json, Value};
-    use mm_core::automation::{validate_scene_config, SceneAction, SceneConfig};
+    use mm_core::automation::{
+        validate_scene_config, ProcessRule, SceneAction, SceneConfig, ScheduleRule,
+    };
     use mm_core::fan_curve::{validate_fixed_pwm, validate_points, FanCurvePoint, FanControl};
     use mm_core::pm2::validate_battery_limit;
 
@@ -128,6 +130,16 @@ mod proto {
             enabled,
             ac: parse_action(req, "ac")?,
             battery: parse_action(req, "battery")?,
+            schedules: match req.get("schedules") {
+                None => Vec::new(),
+                Some(v) => serde_json::from_value::<Vec<ScheduleRule>>(v.clone())
+                    .map_err(|e| format!("invalid 'schedules': {e}"))?,
+            },
+            processes: match req.get("processes") {
+                None => Vec::new(),
+                Some(v) => serde_json::from_value::<Vec<ProcessRule>>(v.clone())
+                    .map_err(|e| format!("invalid 'processes': {e}"))?,
+            },
         };
         validate_scene_config(&cfg)?;
         Ok(cfg)
@@ -263,6 +275,41 @@ mod proto {
             }
             assert!(is_write_cmd("scene_set"));
         }
+
+        #[test]
+        fn scene_rules_parse_and_validate() {
+            let ok = json!({
+                "enabled": true,
+                "ac": {},
+                "battery": {},
+                "schedules": [{
+                    "days": 0x1F, "start": "22:00", "end": "07:00",
+                    "action": {"perf_mode": 1, "fan_mode": "quiet"}
+                }],
+                "processes": [{
+                    "process": "game.exe",
+                    "action": {"perf_mode": 2, "fan_mode": "performance"}
+                }]
+            });
+            let cfg = parse_scene(&ok).unwrap();
+            assert_eq!(cfg.schedules.len(), 1);
+            assert_eq!(cfg.processes.len(), 1);
+            // `enabled` defaults to true when omitted in a rule object.
+            assert!(cfg.schedules[0].enabled && cfg.processes[0].enabled);
+            assert!(validate_scene_config(&cfg).is_ok());
+
+            let bad_days = json!({
+                "enabled": true, "ac": {}, "battery": {},
+                "schedules": [{"days": 0, "start": "22:00", "end": "07:00", "action": {}}]
+            });
+            assert!(parse_scene(&bad_days).is_err());
+
+            let bad_process = json!({
+                "enabled": true, "ac": {}, "battery": {},
+                "processes": [{"process": "C:\\game.exe", "action": {}}]
+            });
+            assert!(parse_scene(&bad_process).is_err());
+        }
     }
 }
 
@@ -291,7 +338,9 @@ mod svc {
     };
 
     use mm_core::sensors::CpuSampler;
-    use mm_core::automation::{validate_scene_config, PowerDebounce, SceneAction, SceneConfig};
+    use mm_core::automation::{
+        resolve_automation, validate_scene_config, PowerDebounce, SceneAction, SceneConfig,
+    };
     use mm_core::battery::{BatteryHealth, BatterySensor};
     use mm_core::fan_curve::{
         curve_pwm_at, should_fallback_to_auto, FanControl, FAN_TICK_INTERVAL_SECS,
@@ -618,6 +667,51 @@ mod svc {
         local_time().0
     }
 
+    /// (weekday with Monday = 0, minute of day) in local time.
+    fn local_clock() -> (u8, u16) {
+        unsafe {
+            let st = windows::Win32::System::SystemInformation::GetLocalTime();
+            let weekday = ((st.wDayOfWeek + 6) % 7) as u8;
+            let minute = (st.wHour as u16) * 60 + st.wMinute as u16;
+            (weekday, minute)
+        }
+    }
+
+    /// Snapshot of running executable names via Toolhelp (cheap, no WMI).
+    fn running_processes() -> Vec<String> {
+        use windows::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+            TH32CS_SNAPPROCESS,
+        };
+        let mut out = Vec::new();
+        unsafe {
+            let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+                return out;
+            };
+            let mut pe = PROCESSENTRY32W {
+                dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+                ..Default::default()
+            };
+            if Process32FirstW(snap, &mut pe).is_ok() {
+                loop {
+                    let len = pe
+                        .szExeFile
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(pe.szExeFile.len());
+                    if len > 0 {
+                        out.push(String::from_utf16_lossy(&pe.szExeFile[..len]));
+                    }
+                    if Process32NextW(snap, &mut pe).is_err() {
+                        break;
+                    }
+                }
+            }
+            let _ = CloseHandle(snap);
+        }
+        out
+    }
+
     fn round1(v: f32) -> f32 {
         (v * 10.0).round() / 10.0
     }
@@ -664,8 +758,11 @@ mod svc {
         alerts_dirty: bool,
         scene: SceneConfig,
         scene_debounce: PowerDebounce,
-        scene_applied_for: Option<bool>,
+        auto_applied_key: Option<String>,
+        auto_running: Vec<String>,
+        last_proc_scan: Instant,
         scene_last_ac: Option<bool>,
+        scene_last_trigger: Option<String>,
         scene_last_applied_at: Option<String>,
         scene_last_result: Option<String>,
         scene_last_error: Option<String>,
@@ -722,8 +819,11 @@ mod svc {
                 alerts_dirty: false,
                 scene,
                 scene_debounce: PowerDebounce::default(),
-                scene_applied_for: None,
+                auto_applied_key: None,
+                auto_running: Vec::new(),
+                last_proc_scan: now - Duration::from_secs(10),
                 scene_last_ac: None,
+                scene_last_trigger: None,
                 scene_last_applied_at: None,
                 scene_last_result: None,
                 scene_last_error: None,
@@ -793,6 +893,7 @@ mod svc {
                     json!({
                         "enabled": self.scene.enabled,
                         "current_source": self.scene_last_ac.map(|a| if a { "ac" } else { "battery" }),
+                        "trigger": self.scene_last_trigger,
                         "last_applied_at": self.scene_last_applied_at,
                         "last_result": self.scene_last_result,
                         "last_error": self.scene_last_error,
@@ -801,6 +902,21 @@ mod svc {
                 m.insert(
                     "alerts".into(),
                     serde_json::to_value(&self.alerts.active).unwrap_or(Value::Null),
+                );
+                let recent_raises: Vec<AlertEvent> = self
+                    .alerts
+                    .events()
+                    .into_iter()
+                    .filter(|e| e.kind == "raise")
+                    .rev()
+                    .take(8)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect();
+                m.insert(
+                    "recent_alert_events".into(),
+                    serde_json::to_value(recent_raises).unwrap_or(Value::Null),
                 );
                 m.insert("history_interval_s".into(), json!(HISTORY_INTERVAL_SECS));
             }
@@ -846,7 +962,7 @@ mod svc {
             if self.last_scene_check.elapsed() >= Duration::from_secs(1) {
                 self.last_scene_check = now;
                 if let Some(p) = mm_core::sensors::power() {
-                    self.scene_check(p.ac_online, now);
+                    self.automation_tick(p.ac_online, now);
                 }
             }
 
@@ -856,27 +972,36 @@ mod svc {
             }
         }
 
-        fn scene_check(&mut self, ac: bool, now: Instant) {
+        fn automation_tick(&mut self, ac: bool, now: Instant) {
             self.scene_last_ac = Some(ac);
-            let Some(stable) = self.scene_debounce.observe(ac, now) else {
+            let stable = self.scene_debounce.observe(ac, now);
+            if self.last_proc_scan.elapsed() >= Duration::from_secs(2) {
+                self.auto_running = running_processes();
+                self.last_proc_scan = now;
+            }
+            let (weekday, minute) = local_clock();
+            let Some(target) = resolve_automation(
+                &self.scene,
+                weekday,
+                minute,
+                stable,
+                &self.auto_running,
+            ) else {
+                self.auto_applied_key = None;
                 return;
             };
-            if !self.scene.enabled {
-                self.scene_applied_for = Some(stable);
+            if self.auto_applied_key.as_deref() == Some(target.key.as_str()) {
                 return;
             }
-            if self.scene_applied_for == Some(stable) {
-                return;
-            }
-            let action = self.scene.action_for(stable).clone();
-            let res = self.apply_scene_action(&action);
-            self.scene_applied_for = Some(stable);
+            let res = self.apply_scene_action(&target.action);
+            self.auto_applied_key = Some(target.key);
             let (_, hms) = local_time();
             self.scene_last_applied_at = Some(hms);
-            let source = if stable { "交流电源" } else { "电池供电" };
+            self.scene_last_trigger = Some(target.label.clone());
+            let source = target.label;
             match res {
                 Ok(()) => {
-                    let desc = describe_scene_action(&action);
+                    let desc = describe_scene_action(&target.action);
                     self.scene_last_result = Some(format!("{source} → {desc}"));
                     self.scene_last_error = None;
                     log_error(&format!("scene applied: {source} -> {desc}"));
@@ -1021,13 +1146,21 @@ mod svc {
                         Ok(c) => c,
                         Err(e) => return proto::error_value(e),
                     };
+                    let mut cfg = cfg;
+                    if req.get("schedules").is_none() {
+                        cfg.schedules = self.scene.schedules.clone();
+                    }
+                    if req.get("processes").is_none() {
+                        cfg.processes = self.scene.processes.clone();
+                    }
                     if let Err(e) = validate_scene_config(&cfg) {
                         return proto::error_value(e);
                     }
                     self.scene = cfg;
                     let saved = save_json(&data_dir().join("scenes.json"), &self.scene);
                     self.scene_debounce.reset();
-                    self.scene_applied_for = None;
+                    self.auto_applied_key = None;
+                    self.scene_last_trigger = None;
                     self.scene_last_result = None;
                     self.scene_last_error = None;
                     let mut v = self.snapshot();

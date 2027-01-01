@@ -1265,6 +1265,58 @@ component SegChoice inherits Rectangle {
     }
 }
 
+component RuleInput inherits Rectangle {
+    in property <length> field-width: 72px;
+    in property <bool> enabled: true;
+    in-out property <string> text;
+    callback edited(string);
+    width: root.field-width;
+    height: 30px;
+    border-radius: 6px;
+    background: Tokens.card;
+    border-width: 1px;
+    border-color: input.has-focus ? Tokens.accent : Tokens.seg_edge;
+    input := TextInput {
+        x: 8px;
+        y: 2px;
+        width: parent.width - 16px;
+        height: parent.height - 4px;
+        text <=> root.text;
+        enabled: root.enabled;
+        single-line: true;
+        font-size: 12px;
+        color: Tokens.fg;
+        vertical-alignment: center;
+        edited => { root.edited(root.text); }
+    }
+}
+
+component MiniButton inherits Rectangle {
+    in property <string> label: "添加";
+    in property <bool> enabled: true;
+    in property <bool> primary: true;
+    in property <length> button-width: 58px;
+    callback clicked();
+    width: root.button-width;
+    height: 30px;
+    border-radius: 6px;
+    background: root.primary ? Tokens.accent : (touch.has-hover ? Tokens.pill_hover : Tokens.pill);
+    opacity: root.enabled ? (root.primary && touch.has-hover ? 0.88 : 1) : 0.45;
+    Text {
+        text: root.label;
+        font-size: 12px;
+        font-weight: 600;
+        color: root.primary ? Tokens.accent_fg : Tokens.fg2;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { if (root.enabled) { root.clicked(); } }
+    }
+}
+
 component TabBar inherits Rectangle {
     in property <[string]> items;
     in property <int> active: 0;
@@ -1609,6 +1661,16 @@ export component App inherits Window {
     in-out property <int> scene_bat_perf: 1;
     in-out property <int> scene_bat_fan: 2;
     in-out property <string> scene_status: "读取场景配置…";
+    in-out property <[string]> schedule_items;
+    in-out property <[string]> process_items;
+    in-out property <string> new_sched_start: "22:00";
+    in-out property <string> new_sched_end: "07:00";
+    in-out property <int> new_sched_days: 0;
+    in-out property <int> new_sched_perf: 1;
+    in-out property <int> new_sched_fan: 2;
+    in-out property <string> new_proc_name: "";
+    in-out property <int> new_proc_perf: 2;
+    in-out property <int> new_proc_fan: 4;
     in-out property <string> bat_health_text: "—";
     in-out property <string> bat_design_text: "—";
     in-out property <string> bat_full_text: "—";
@@ -1678,6 +1740,8 @@ export component App inherits Window {
     callback set_battery(bool, int, int);
     callback set_kb_light(int);
     callback scene_set(bool, int, int, int, int);
+    callback scene_rule_add(int, int, string, string, int, int, string);
+    callback scene_rule_del(int, int);
     callback header_cfg_changed(bool, bool, bool, bool, bool, bool, bool, bool);
     callback header_style_changed(bool);
     callback refresh();
@@ -2039,6 +2103,12 @@ export component App inherits Window {
         Rectangle {
             vertical-stretch: 1;
             background: transparent;
+            Flickable {
+                width: 100%;
+                height: 100%;
+                VerticalLayout {
+                    width: 100%;
+                    spacing: 0px;
             if root.page == 0 : VerticalLayout {
                 width: 100%;
                 spacing: 0px;
@@ -2422,6 +2492,235 @@ export component App inherits Window {
 
         Rectangle { height: 10px; vertical-stretch: 0; }
 
+        SectionHeader { title: "计划任务"; hint: "按本地时间生效，优先级高于电源场景"; }
+        Rectangle { height: 8px; vertical-stretch: 0; }
+        Rectangle {
+            border-radius: 14px;
+            background: Tokens.card;
+            border-width: 1px;
+            border-color: Tokens.line;
+            clip: true;
+            VerticalLayout {
+                spacing: 0px;
+                if root.schedule_items.length == 0 : Text {
+                    height: 38px;
+                    text: "暂无计划任务";
+                    font-size: 12px;
+                    color: Tokens.faint;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                for item[i] in root.schedule_items : HorizontalLayout {
+                    height: 42px;
+                    padding-left: 18px;
+                    padding-right: 14px;
+                    spacing: 8px;
+                    Text {
+                        text: item;
+                        font-size: 13px;
+                        color: Tokens.fg;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                    MiniButton {
+                        y: (parent.height - self.height) / 2;
+                        label: "删除";
+                        primary: false;
+                        button-width: 52px;
+                        enabled: !root.busy;
+                        clicked => { root.scene_rule_del(0, i); }
+                    }
+                }
+                Rectangle { height: 1px; background: Tokens.line2; }
+                HorizontalLayout {
+                    height: 46px;
+                    padding-left: 18px;
+                    padding-right: 14px;
+                    spacing: 8px;
+                    Text {
+                        text: "添加";
+                        font-size: 12px;
+                        color: Tokens.muted;
+                        vertical-alignment: center;
+                    }
+                    RuleInput {
+                        y: (parent.height - self.height) / 2;
+                        field-width: 62px;
+                        text <=> root.new_sched_start;
+                    }
+                    Text {
+                        text: "至";
+                        font-size: 12px;
+                        color: Tokens.muted;
+                        vertical-alignment: center;
+                    }
+                    RuleInput {
+                        y: (parent.height - self.height) / 2;
+                        field-width: 62px;
+                        text <=> root.new_sched_end;
+                    }
+                    SegChoice {
+                        y: (parent.height - self.height) / 2;
+                        item_w: 46px;
+                        items: ["每天", "工作日", "周末"];
+                        active: root.new_sched_days;
+                        enabled: !root.busy;
+                        picked(i) => { root.new_sched_days = i; }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    MiniButton {
+                        y: (parent.height - self.height) / 2;
+                        label: "添加";
+                        enabled: !root.busy;
+                        clicked => {
+                            root.busy = true;
+                            root.scene_rule_add(0, root.new_sched_days, root.new_sched_start, root.new_sched_end, root.new_sched_perf, root.new_sched_fan, "");
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    height: 44px;
+                    padding-left: 18px;
+                    padding-right: 14px;
+                    spacing: 8px;
+                    Text {
+                        text: "动作";
+                        font-size: 12px;
+                        color: Tokens.muted;
+                        vertical-alignment: center;
+                    }
+                    SegChoice {
+                        y: (parent.height - self.height) / 2;
+                        item_w: 46px;
+                        items: ["不干预", "标准", "高性能"];
+                        active: root.new_sched_perf;
+                        enabled: !root.busy;
+                        picked(i) => { root.new_sched_perf = i; }
+                    }
+                    SegChoice {
+                        y: (parent.height - self.height) / 2;
+                        item_w: 46px;
+                        items: ["不干预", "自动", "静音", "均衡", "高性能"];
+                        active: root.new_sched_fan;
+                        enabled: !root.busy;
+                        picked(i) => { root.new_sched_fan = i; }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+            }
+        }
+
+        Rectangle { height: 10px; vertical-stretch: 0; }
+
+        SectionHeader { title: "进程触发"; hint: "指定程序运行时自动应用，优先级最高"; }
+        Rectangle { height: 8px; vertical-stretch: 0; }
+        Rectangle {
+            border-radius: 14px;
+            background: Tokens.card;
+            border-width: 1px;
+            border-color: Tokens.line;
+            clip: true;
+            VerticalLayout {
+                spacing: 0px;
+                if root.process_items.length == 0 : Text {
+                    height: 38px;
+                    text: "暂无进程规则";
+                    font-size: 12px;
+                    color: Tokens.faint;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                for item[i] in root.process_items : HorizontalLayout {
+                    height: 42px;
+                    padding-left: 18px;
+                    padding-right: 14px;
+                    spacing: 8px;
+                    Text {
+                        text: item;
+                        font-size: 13px;
+                        color: Tokens.fg;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                    MiniButton {
+                        y: (parent.height - self.height) / 2;
+                        label: "删除";
+                        primary: false;
+                        button-width: 52px;
+                        enabled: !root.busy;
+                        clicked => { root.scene_rule_del(1, i); }
+                    }
+                }
+                Rectangle { height: 1px; background: Tokens.line2; }
+                HorizontalLayout {
+                    height: 46px;
+                    padding-left: 18px;
+                    padding-right: 14px;
+                    spacing: 8px;
+                    Text {
+                        text: "进程";
+                        font-size: 12px;
+                        color: Tokens.muted;
+                        vertical-alignment: center;
+                    }
+                    RuleInput {
+                        y: (parent.height - self.height) / 2;
+                        field-width: 240px;
+                        text <=> root.new_proc_name;
+                    }
+                    Text {
+                        text: "如 game.exe";
+                        font-size: 11px;
+                        color: Tokens.faint;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    MiniButton {
+                        y: (parent.height - self.height) / 2;
+                        label: "添加";
+                        enabled: !root.busy && root.new_proc_name != "";
+                        clicked => {
+                            root.busy = true;
+                            root.scene_rule_add(1, 0, "", "", root.new_proc_perf, root.new_proc_fan, root.new_proc_name);
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    height: 44px;
+                    padding-left: 18px;
+                    padding-right: 14px;
+                    spacing: 8px;
+                    Text {
+                        text: "动作";
+                        font-size: 12px;
+                        color: Tokens.muted;
+                        vertical-alignment: center;
+                    }
+                    SegChoice {
+                        y: (parent.height - self.height) / 2;
+                        item_w: 46px;
+                        items: ["不干预", "标准", "高性能"];
+                        active: root.new_proc_perf;
+                        enabled: !root.busy;
+                        picked(i) => { root.new_proc_perf = i; }
+                    }
+                    SegChoice {
+                        y: (parent.height - self.height) / 2;
+                        item_w: 46px;
+                        items: ["不干预", "自动", "静音", "均衡", "高性能"];
+                        active: root.new_proc_fan;
+                        enabled: !root.busy;
+                        picked(i) => { root.new_proc_fan = i; }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+            }
+        }
+
+        Rectangle { height: 10px; vertical-stretch: 0; }
+
         SectionHeader { title: "按键与设备开关"; hint: "修改后自动回读校验"; }
         Rectangle { height: 8px; vertical-stretch: 0; }
         Rectangle {
@@ -2721,6 +3020,8 @@ export component App inherits Window {
                     font-size: 11.5px;
                     color: Tokens.fg2;
                     overflow: elide;
+                }
+            }
                 }
             }
         }

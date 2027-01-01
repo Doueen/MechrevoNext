@@ -1,10 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::rc::Rc;
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -57,6 +58,269 @@ fn scene_fan_json(idx: i32) -> Value {
         _ => Value::Null,
     }
 }
+
+fn action_label(perf: Option<u64>, fan: Option<&str>) -> String {
+    let mut parts = Vec::new();
+    match perf {
+        Some(1) => parts.push("标准"),
+        Some(2) => parts.push("高性能"),
+        _ => {}
+    }
+    match fan {
+        Some("auto") => parts.push("风扇 自动"),
+        Some("quiet") => parts.push("风扇 静音"),
+        Some("balanced") => parts.push("风扇 均衡"),
+        Some("performance") => parts.push("风扇 高性能"),
+        _ => {}
+    }
+    if parts.is_empty() {
+        "不干预".into()
+    } else {
+        parts.join(" + ")
+    }
+}
+
+fn days_label(mask: u64) -> &'static str {
+    match mask {
+        0x1F => "工作日",
+        0x60 => "周末",
+        0x7F => "每天",
+        _ => "自定义",
+    }
+}
+
+fn schedule_items(sc: &Value) -> Vec<slint::SharedString> {
+    let action = |rule: &Value| {
+        action_label(
+            rule.pointer("/action/perf_mode").and_then(|x| x.as_u64()),
+            rule.pointer("/action/fan_mode").and_then(|x| x.as_str()),
+        )
+    };
+    sc.get("schedules")
+        .and_then(|x| x.as_array())
+        .map(|arr| {
+            arr.iter()
+                .map(|r| {
+                    let start = r.get("start").and_then(|x| x.as_str()).unwrap_or("--:--");
+                    let end = r.get("end").and_then(|x| x.as_str()).unwrap_or("--:--");
+                    let days = days_label(r.get("days").and_then(|x| x.as_u64()).unwrap_or(0));
+                    format!("{start}–{end} · {days} · {}", action(r)).into()
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn process_items(sc: &Value) -> Vec<slint::SharedString> {
+    let action = |rule: &Value| {
+        action_label(
+            rule.pointer("/action/perf_mode").and_then(|x| x.as_u64()),
+            rule.pointer("/action/fan_mode").and_then(|x| x.as_str()),
+        )
+    };
+    sc.get("processes")
+        .and_then(|x| x.as_array())
+        .map(|arr| {
+            arr.iter()
+                .map(|r| {
+                    let name = r.get("process").and_then(|x| x.as_str()).unwrap_or("?");
+                    format!("{name} → {}", action(r)).into()
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Latest automation configuration, cached so rule add/delete can send a full
+/// `scene_set` without clobbering fields owned by other UI controls.
+#[derive(Default)]
+struct SceneRules {
+    enabled: bool,
+    ac_perf: i32,
+    ac_fan: i32,
+    bat_perf: i32,
+    bat_fan: i32,
+    schedules: Vec<Value>,
+    processes: Vec<Value>,
+}
+
+fn update_scene_rules(cache: &Arc<Mutex<SceneRules>>, v: &Value) {
+    let Some(sc) = v.get("scene").filter(|x| !x.is_null()) else {
+        return;
+    };
+    let Ok(mut c) = cache.lock() else { return };
+    c.enabled = sc.get("enabled").and_then(|x| x.as_bool()).unwrap_or(false);
+    let ac = sc.get("ac");
+    let bat = sc.get("battery");
+    c.ac_perf = scene_perf_index(ac.and_then(|a| a.get("perf_mode")).and_then(|x| x.as_u64()));
+    c.ac_fan = ac
+        .and_then(|a| a.get("fan_mode"))
+        .and_then(|x| x.as_str())
+        .map(scene_fan_index)
+        .unwrap_or(0);
+    c.bat_perf = scene_perf_index(bat.and_then(|a| a.get("perf_mode")).and_then(|x| x.as_u64()));
+    c.bat_fan = bat
+        .and_then(|a| a.get("fan_mode"))
+        .and_then(|x| x.as_str())
+        .map(scene_fan_index)
+        .unwrap_or(0);
+    c.schedules = sc
+        .get("schedules")
+        .and_then(|x| x.as_array())
+        .cloned()
+        .unwrap_or_default();
+    c.processes = sc
+        .get("processes")
+        .and_then(|x| x.as_array())
+        .cloned()
+        .unwrap_or_default();
+}
+
+fn scene_set_with_rules(c: &SceneRules) -> Value {
+    json!({
+        "cmd": "scene_set",
+        "enabled": c.enabled,
+        "ac": {"perf_mode": scene_perf_json(c.ac_perf), "fan_mode": scene_fan_json(c.ac_fan)},
+        "battery": {"perf_mode": scene_perf_json(c.bat_perf), "fan_mode": scene_fan_json(c.bat_fan)},
+        "schedules": c.schedules,
+        "processes": c.processes,
+    })
+}
+
+#[derive(Default)]
+struct ToastState {
+    initialized: bool,
+    seen: HashSet<String>,
+}
+
+fn alert_event_key(ev: &Value) -> Option<String> {
+    let t = ev.get("t")?.as_u64()?;
+    let id = ev.get("id")?.as_str()?;
+    Some(format!("{t}:{id}"))
+}
+
+/// Newly raised alerts since the previous state snapshot. The first snapshot
+/// only seeds the seen-set so restarting the tray app never replays old alerts.
+fn collect_new_alerts(v: &Value, st: &mut ToastState) -> Vec<(String, String)> {
+    let Some(events) = v.get("recent_alert_events").and_then(|x| x.as_array()) else {
+        return Vec::new();
+    };
+    if !st.initialized {
+        for ev in events {
+            if let Some(k) = alert_event_key(ev) {
+                st.seen.insert(k);
+            }
+        }
+        st.initialized = true;
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for ev in events {
+        let Some(key) = alert_event_key(ev) else {
+            continue;
+        };
+        if st.seen.insert(key) {
+            let text = ev.get("text").and_then(|x| x.as_str()).unwrap_or("");
+            if !text.is_empty() {
+                let level = ev
+                    .get("level")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("warn")
+                    .to_string();
+                out.push((level, text.to_string()));
+            }
+        }
+    }
+    if st.seen.len() > 64 {
+        st.seen = events.iter().filter_map(alert_event_key).collect();
+    }
+    out
+}
+
+fn maybe_toast(v: &Value, st: &mut ToastState) {
+    for (level, text) in collect_new_alerts(v, st) {
+        show_toast(&level, &text);
+    }
+}
+
+fn base64_encode(data: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
+    for chunk in data.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+/// Windows toast via the WinRT notification API. mmd runs as SYSTEM in session
+/// 0, which cannot show toasts to the logged-in user, so the tray app (user
+/// session, Medium IL) owns notifications.
+#[cfg(windows)]
+fn show_toast(level: &str, text: &str) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let title = if level == "crit" {
+        "Mechrevo Next · 严重告警"
+    } else {
+        "Mechrevo Next · 告警"
+    };
+    let xml = format!(
+        "<toast><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual></toast>",
+        xml_escape(title),
+        xml_escape(text)
+    );
+    let script = format!(
+        "$ErrorActionPreference = 'Stop'\r\n\
+[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null\r\n\
+[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null\r\n\
+$doc = New-Object Windows.Data.Xml.Dom.XmlDocument\r\n\
+$doc.LoadXml(@'\r\n{xml}\r\n'@)\r\n\
+$toast = [Windows.UI.Notifications.ToastNotification]::new($doc)\r\n\
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('MechrevoNext').Show($toast)\r\n"
+    );
+    let wide: Vec<u8> = script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    let encoded = base64_encode(&wide);
+    let _ = std::process::Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-EncodedCommand",
+            &encoded,
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+}
+
+#[cfg(not(windows))]
+fn show_toast(_level: &str, _text: &str) {}
 
 fn daemon_addr() -> String {
     std::env::var("MMUI_DAEMON")
@@ -456,6 +720,8 @@ fn apply_state(ui: &App, v: &Value) {
                 .map(scene_fan_index)
                 .unwrap_or(0),
         );
+        ui.set_schedule_items(slint::ModelRc::new(slint::VecModel::from(schedule_items(sc))));
+        ui.set_process_items(slint::ModelRc::new(slint::VecModel::from(process_items(sc))));
     }
     if let Some(auto) = v.get("automation").filter(|x| !x.is_null()) {
         let enabled = auto.get("enabled").and_then(|x| x.as_bool()).unwrap_or(false);
@@ -471,13 +737,16 @@ fn apply_state(ui: &App, v: &Value) {
                 .get("last_applied_at")
                 .and_then(|x| x.as_str())
                 .unwrap_or("");
+            let trigger = auto.get("trigger").and_then(|x| x.as_str()).unwrap_or("");
             let failed = auto.get("last_error").and_then(|x| x.as_str()).is_some();
             if failed {
                 format!("已启用 · 当前：{cur} · 上次应用失败（详见 mmd.log）")
             } else if at.is_empty() {
                 format!("已启用 · 当前：{cur} · 等待首次稳定")
-            } else {
+            } else if trigger.is_empty() {
                 format!("已启用 · 当前：{cur} · 上次应用 {at}")
+            } else {
+                format!("已启用 · 当前：{cur} · {trigger} · 上次应用 {at}")
             }
         };
         ui.set_scene_status(status.into());
@@ -567,6 +836,50 @@ fn reg_write_dword(subkey: &str, value: &str, data: u32) {
 
 #[cfg(not(windows))]
 fn reg_write_dword(_subkey: &str, _value: &str, _data: u32) {}
+
+#[cfg(windows)]
+fn reg_write_string(subkey: &str, value: &str, data: &str) {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegCreateKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_WRITE,
+        REG_OPTION_NON_VOLATILE, REG_SZ,
+    };
+    let k: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
+    let v: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
+    let d: Vec<u16> = data.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(k.as_ptr()),
+            None,
+            None,
+            REG_OPTION_NON_VOLATILE,
+            KEY_WRITE,
+            None,
+            &mut hkey,
+            None,
+        )
+        .is_err()
+        {
+            return;
+        }
+        let bytes = std::slice::from_raw_parts(d.as_ptr() as *const u8, d.len() * 2);
+        let _ = RegSetValueExW(hkey, PCWSTR(v.as_ptr()), None, REG_SZ, Some(bytes));
+        let _ = RegCloseKey(hkey);
+    }
+}
+
+#[cfg(not(windows))]
+fn reg_write_string(_subkey: &str, _value: &str, _data: &str) {}
+
+/// Register the AppUserModelID so unpackaged toast notifications can show a
+/// friendly app name on Windows 10/11.
+fn register_toast_app_id() {
+    let key = r"Software\Classes\AppUserModelId\MechrevoNext";
+    reg_write_string(key, "DisplayName", "Mechrevo Next");
+    reg_write_dword(key, "ShowInSettings", 1);
+}
 
 fn system_dark_mode() -> bool {
     // AppsUseLightTheme == 0 means dark mode.
@@ -1034,6 +1347,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
     let window_active = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(!minimized));
     let current_page = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(initial_page));
+    let scene_cache = Arc::new(Mutex::new(SceneRules::default()));
     let page_for_callback = current_page.clone();
     ui.on_page_changed(move |page| {
         page_for_callback.store(page, std::sync::atomic::Ordering::Relaxed);
@@ -1123,10 +1437,12 @@ fn main() -> Result<(), slint::PlatformError> {
         let tray_weak = tray.as_weak();
         let active_bg = window_active.clone();
         let page_bg = current_page.clone();
+        let cache_bg = scene_cache.clone();
         std::thread::spawn(move || {
             let mut next_poll = Instant::now();
             let mut next_history = Instant::now();
             let mut last_page = -1i32;
+            let mut toast_state = ToastState::default();
             loop {
                 let mut wrote_something = false;
                 let mut want_refresh = false;
@@ -1138,6 +1454,8 @@ fn main() -> Result<(), slint::PlatformError> {
                     if is_write {
                         wrote_something = true;
                         let resp = rpc(cmd);
+                        update_scene_rules(&cache_bg, &resp);
+                        maybe_toast(&resp, &mut toast_state);
                         let weak2 = weak.clone();
                         let tray2 = tray_weak.clone();
                         let _ = slint::invoke_from_event_loop(move || {
@@ -1168,6 +1486,8 @@ fn main() -> Result<(), slint::PlatformError> {
                 };
                 if !wrote_something && (want_refresh || Instant::now() >= next_poll) {
                     let resp = rpc(json!({"cmd": "state"}));
+                    update_scene_rules(&cache_bg, &resp);
+                    maybe_toast(&resp, &mut toast_state);
                     next_poll = Instant::now() + interval;
                     let weak2 = weak.clone();
                     let tray2 = tray_weak.clone();
@@ -1223,13 +1543,74 @@ fn main() -> Result<(), slint::PlatformError> {
         }));
     });
     let tx_scene = tx.clone();
+    let cache_scene = scene_cache.clone();
     ui.on_scene_set(move |enabled, ac_perf, ac_fan, bat_perf, bat_fan| {
+        if let Ok(mut c) = cache_scene.lock() {
+            c.enabled = enabled;
+            c.ac_perf = ac_perf;
+            c.ac_fan = ac_fan;
+            c.bat_perf = bat_perf;
+            c.bat_fan = bat_fan;
+        }
         let _ = tx_scene.send(json!({
             "cmd": "scene_set",
             "enabled": enabled,
             "ac": {"perf_mode": scene_perf_json(ac_perf), "fan_mode": scene_fan_json(ac_fan)},
             "battery": {"perf_mode": scene_perf_json(bat_perf), "fan_mode": scene_fan_json(bat_fan)},
         }));
+    });
+    let tx_rule_add = tx.clone();
+    let cache_add = scene_cache.clone();
+    ui.on_scene_rule_add(move |kind, days, start, end, perf, fan, process| {
+        let Ok(mut c) = cache_add.lock() else { return };
+        let action = json!({
+            "perf_mode": scene_perf_json(perf),
+            "fan_mode": scene_fan_json(fan),
+        });
+        if kind == 0 {
+            let mask: u64 = match days {
+                1 => 0x1F,
+                2 => 0x60,
+                _ => 0x7F,
+            };
+            c.schedules.push(json!({
+                "enabled": true,
+                "days": mask,
+                "start": start.as_str().trim(),
+                "end": end.as_str().trim(),
+                "action": action,
+            }));
+        } else {
+            let name = process.as_str().trim();
+            if name.is_empty() {
+                return;
+            }
+            c.processes.push(json!({
+                "enabled": true,
+                "process": name,
+                "action": action,
+            }));
+        }
+        let req = scene_set_with_rules(&c);
+        drop(c);
+        let _ = tx_rule_add.send(req);
+    });
+    let tx_rule_del = tx.clone();
+    let cache_del = scene_cache.clone();
+    ui.on_scene_rule_del(move |kind, index| {
+        let Ok(mut c) = cache_del.lock() else { return };
+        let list = if kind == 0 {
+            &mut c.schedules
+        } else {
+            &mut c.processes
+        };
+        if index < 0 || index as usize >= list.len() {
+            return;
+        }
+        list.remove(index as usize);
+        let req = scene_set_with_rules(&c);
+        drop(c);
+        let _ = tx_rule_del.send(req);
     });
     let tx_kb = tx;
     ui.on_set_kb_light(move |level| {
@@ -1241,6 +1622,7 @@ fn main() -> Result<(), slint::PlatformError> {
         #[cfg(windows)]
         sync_titlebar_dwm(&ui, resolve_dark(initial_mode));
     }
+    register_toast_app_id();
     // run_event_loop (not run_event_loop_until_quit) is enough: the visible
     // tray icon keeps the loop alive while the window is hidden.
     slint::run_event_loop()
@@ -1285,6 +1667,63 @@ mod tests {
         assert_eq!(scene_fan_index("bogus"), 0);
         assert_eq!(scene_fan_json(0), Value::Null);
         assert_eq!(scene_fan_json(4), serde_json::json!("performance"));
+    }
+
+    #[test]
+    fn rule_list_formatting() {
+        use super::{action_label, days_label, process_items, schedule_items};
+        assert_eq!(action_label(Some(2), Some("performance")), "高性能 + 风扇 高性能");
+        assert_eq!(action_label(None, None), "不干预");
+        assert_eq!(days_label(0x1F), "工作日");
+        assert_eq!(days_label(0x60), "周末");
+        assert_eq!(days_label(0x7F), "每天");
+        let sc = serde_json::json!({
+            "schedules": [{
+                "enabled": true, "days": 0x1F, "start": "09:00", "end": "18:00",
+                "action": {"perf_mode": 2, "fan_mode": null}
+            }],
+            "processes": [{
+                "enabled": true, "process": "game.exe",
+                "action": {"perf_mode": 2, "fan_mode": "performance"}
+            }]
+        });
+        let sched = schedule_items(&sc);
+        assert_eq!(sched[0].as_str(), "09:00–18:00 · 工作日 · 高性能");
+        let procs = process_items(&sc);
+        assert_eq!(procs[0].as_str(), "game.exe → 高性能 + 风扇 高性能");
+    }
+
+    #[test]
+    fn toast_events_seed_then_dedupe() {
+        use super::{collect_new_alerts, ToastState};
+        let mut st = ToastState::default();
+        let first = serde_json::json!({
+            "recent_alert_events": [
+                {"t": 100, "id": "overheat", "level": "crit", "text": "old"}
+            ]
+        });
+        assert!(collect_new_alerts(&first, &mut st).is_empty());
+        let second = serde_json::json!({
+            "recent_alert_events": [
+                {"t": 100, "id": "overheat", "level": "crit", "text": "old"},
+                {"t": 102, "id": "fan_stall_1", "level": "crit", "text": "风扇停转"}
+            ]
+        });
+        let fresh = collect_new_alerts(&second, &mut st);
+        assert_eq!(fresh.len(), 1);
+        assert_eq!(fresh[0].1, "风扇停转");
+        // Same snapshot again → nothing new.
+        assert!(collect_new_alerts(&second, &mut st).is_empty());
+    }
+
+    #[test]
+    fn base64_matches_known_vectors() {
+        use super::base64_encode;
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
     }
 
     #[test]
